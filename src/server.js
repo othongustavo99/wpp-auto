@@ -18,7 +18,7 @@ export function createApp({ verifyToken, appSecret, automation, databaseCheck, a
       const url = new URL(req.url, 'http://localhost');
       if (req.method === 'GET' && ['/', '/health'].includes(url.pathname)) {
         let db='not_configured';try{if(databaseCheck){await databaseCheck();db='ok';}}catch{db='unavailable';}
-        return send(db==='unavailable'?503:200, JSON.stringify({service:'40Hz Connect',status:db==='unavailable'?'degraded':'ok',phase:waha?11:8,database:db,...(waha?{provider:'waha'}:{})}), 'application/json');
+        return send(db==='unavailable'?503:200, JSON.stringify({service:'40Hz Connect',status:db==='unavailable'?'degraded':'ok',phase:waha?12:8,database:db,...(waha?{provider:'waha'}:{})}), 'application/json');
       }
       if (url.pathname==='/admin'||url.pathname.startsWith('/admin/')) {if(!admin)return send(503,'Painel desativado');return await admin(req,res,url);}
       if (waha) {
@@ -79,7 +79,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   await migrate(pool);await applyRoutes(pool,routes);await registerWahaTest(pool);
   // Legacy queue is never consumed in this runtime; remove pending identifiers/intents from retired transport.
   await pool.query("UPDATE connect_events SET status='expired',recipient=NULL,intent=NULL,finished_at=now() WHERE number_id<>'waha_test' AND status IN ('pending','processing')");
-  console.log(JSON.stringify({event:'database_migrated',phase:11}));
+  console.log(JSON.stringify({event:'database_migrated',phase:12}));
   if(!config.enabled)await pool.query("UPDATE connect_events SET status='expired',recipient=NULL,intent=NULL,finished_at=now() WHERE number_id='waha_test' AND status IN ('pending','processing')");
   const client=createWahaClient(config),diagnostics=createWahaDiagnostics({pool,client,config});
   const testProfile=env.FORP_TEST_PROFILE||'forp_02';
@@ -90,7 +90,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   let ticking=false;const timer=setInterval(async()=>{if(ticking)return;ticking=true;try{await waha.tick();}catch{console.error(JSON.stringify({event:'waha_worker_error'}));}finally{ticking=false;}},1000);
   const cleanup=async()=>{try{await pool.query("DELETE FROM connect_diagnostics WHERE observed_at<now()-interval '7 days'");await pool.query("DELETE FROM connect_events WHERE finished_at<now()-interval '7 days'");await pool.query('DELETE FROM connect_sessions WHERE expires_at<=now()');}catch{console.error(JSON.stringify({event:'cleanup_failed'}));}};
   await cleanup();const cleanupTimer=setInterval(()=>void cleanup(),3600000);
-  server.listen(port,'0.0.0.0',()=>console.log(JSON.stringify({event:'server_started',port,phase:11,provider:'waha',automationEnabled:config.enabled})));
+  server.listen(port,'0.0.0.0',()=>console.log(JSON.stringify({event:'server_started',port,phase:12,provider:'waha',automationEnabled:config.enabled})));
   const stop=()=>{clearInterval(timer);clearInterval(cleanupTimer);server.close(()=>{void pool.end().finally(()=>process.exit(0));});};
   process.once('SIGTERM',stop);process.once('SIGINT',stop);
  }

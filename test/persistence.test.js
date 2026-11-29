@@ -47,7 +47,7 @@ test('PostgreSQL real: migration, dedup, persistent session and cleanup',{skip:!
  const {Pool}=await import('pg');const pool=new Pool({connectionString:process.env.TEST_DATABASE_URL});const sent=[];
  try{await migrate(pool);await registerTest(pool,{phoneId:'123',wabaId:'456'});await applyRoutes(pool,{cambui:'forp_02',camanducaia:'forp_02',monte_verde:'forp_02',joanopolis:'forp_03',braganca:'forp_01'});const now=Date.now();const opts={pool,phoneId:'123',wabaId:'456',testRecipients:[recipient],secret:'integration-test',now:()=>now,send:async(...args)=>{sent.push(args);return 'wamid.integration'},log:()=>{}};
  const a=createPersistentAutomation(opts);const id=`integration-${now}`;const m=message({id,timestamp:String(Math.floor(now/1000))});assert.equal(await a.enqueue('456',{phone_number_id:'123'},m),true);assert.equal(await a.enqueue('456',{phone_number_id:'123'},m),false);await a.tick();assert.equal(sent.length,1);
- const b=createPersistentAutomation(opts);await b.enqueue('456',{phone_number_id:'123'},message({id:id+'2',timestamp:m.timestamp,text:{body:'Cambuí'}}));await b.tick();assert.equal(sent.length,2);assert.match(sent[1][2].text.body,/Cambuí/);assert.doesNotMatch(sent[1][2].text.body,/wa\.me/);
+ const b=createPersistentAutomation(opts);await b.enqueue('456',{phone_number_id:'123'},message({id:id+'2',timestamp:m.timestamp,text:{body:'Cambuí'}}));await b.tick();assert.equal(sent.length,2);assert.match(sent[1][2].text.body,/Cambuí/);assert.match(sent[1][2].text.body,/https:\/\/wa\.me\/553588850459\?text=/);
  assert.equal((await pool.query("SELECT count(*)::int AS n FROM connect_numbers WHERE enabled=false AND id LIKE 'forp_%'")).rows[0].n,3);
  }finally{await pool.end();}
 });

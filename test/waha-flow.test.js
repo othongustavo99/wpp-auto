@@ -18,7 +18,7 @@ function fixture({profile='forp_02',failSend=false,failState=false}={}){
   if(sql.includes('pg_try_advisory_lock'))return {rows:[{locked:true}]};
   if(sql.includes('RETURNING e.*')){const j=[...events.values()].find(e=>e.status==='pending');if(j)j.status='processing';return {rows:j?[j]:[]};}
   if(sql.startsWith('SELECT state')){const state=states.get(args[1]);return {rows:state&&state.expires>time?[state]:[]};}
-  if(sql.includes('FROM connect_profiles'))return {rows:[{branch_ids:profile==='forp_02'?units:profile==='forp_01'?['braganca']:['joanopolis'],settings:{}}]};
+  if(sql.includes('FROM connect_profiles'))return {rows:[{branch_ids:profile==='forp_02'?units:profile==='forp_01'?['braganca']:['joanopolis'],branch_destinations:profile==='forp_02'?{cambui:'553588850459'}:profile==='forp_01'?{braganca:'5511914622444'}:{joanopolis:'5511999903346'},settings:{}}]};
   if(sql.includes('INSERT INTO connect_sessions')){if(stateFailure)throw Object.assign(Error('db error'),{code:'23503'});states.set(args[1],{state:args[2],branch_id:args[3],expires:time+86400000});return {rowCount:1};}
   if(sql.startsWith('UPDATE connect_sessions SET expires_at')){const s=states.get(args[1]);if(s)s.expires=time+86400000;return {rowCount:1};}
   if(sql.startsWith('UPDATE connect_events SET status=$3')){const e=events.get(args[1]);e.status=args[2];e.recipient=null;e.intent=null;return {rowCount:1};}
@@ -39,7 +39,7 @@ function fixture({profile='forp_02',failSend=false,failState=false}={}){
 test('WAHA: each of the three choices persists independently; handoff survives worker restart',async()=>{
  for(let i=0;i<3;i++){
   const f=fixture();await f.message('MENU');assert.match(f.sent[0],/1 — Monte Verde\n2 — Camanducaia\n3 — Cambuí/);
-  f.restart();await f.message(String(i+1));assert.match(f.sent[1],new RegExp(names[i]));assert.equal([...f.states.values()][0].branch_id,units[i]);
+  f.restart();await f.message(String(i+1));assert.match(f.sent[1],new RegExp(names[i]));assert.equal([...f.states.values()][0].branch_id,units[i]);if(i===2)assert.match(f.sent[1],/wa\.me\/553588850459/);else assert.match(f.sent[1],/número exclusivo de WhatsApp desta unidade ainda está sendo confirmado/);
   f.restart();await f.message('Preciso de ajuda');await f.message('obrigado');await f.message('1');assert.equal(f.sent.length,2);assert.ok(f.logs.some(x=>x.event==='automation_state_saved'&&x.state==='handoff'));
   await f.message('MENU');assert.equal(f.sent.length,3);assert.match(f.sent[2],/1 — Monte Verde/);
  }

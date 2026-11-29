@@ -1,6 +1,6 @@
 import {createHmac,createHash,timingSafeEqual,randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {profileIds,loadProfile,validateSettings,makeProfile,decideProfile} from './profiles.js';
+import {profileIds,loadProfile,validateSettings,makeProfile,decideProfile,updateBranchDestinations} from './profiles.js';
 const assets=new Map([['/admin',['index.html','text/html; charset=utf-8']],['/admin/',['index.html','text/html; charset=utf-8']],['/admin/style.css',['style.css','text/css; charset=utf-8']],['/admin/app.js',['app.js','text/javascript; charset=utf-8']]].map(([path,[file,type]])=>[path,{type,body:readFileSync(new URL('../public/'+file,import.meta.url))}]));
 const same=(a,b)=>timingSafeEqual(createHash('sha256').update(String(a)).digest(),createHash('sha256').update(String(b)).digest());
 const COOKIE='__Host-connect_session', TTL=8*60*60;
@@ -49,6 +49,18 @@ export function createAdmin({pool,diagnostics,commercial,sessionControl,password
    const profiles=await Promise.all(profileIds.map(async id=>{const p=await loadProfile(pool,id);return {...p,commercialActive:['pilot','live'].includes(commercial?.states[id]),commercialMode:commercial?.states[id]||'off'};}));
    return send(200,{profiles,automationEnabled:enabled,testProfile,environment:Object.values(commercial?.states??{}).some(x=>x==='pilot'||x==='live')?'commercial':'test'});
   }
+  if(path==='/admin/api/branch-destinations'&&req.method==='GET'){
+   const r=await pool.query(`SELECT id,name,destination_phone FROM connect_branches ORDER BY CASE id WHEN 'braganca' THEN 1 WHEN 'joanopolis' THEN 2 WHEN 'cambui' THEN 3 WHEN 'monte_verde' THEN 4 WHEN 'camanducaia' THEN 5 ELSE 9 END`);
+   return send(200,{branches:r.rows});
+  }
+  if(path==='/admin/api/branch-destinations'&&req.method==='PUT'){
+   const body=await readJson(req);
+   try{
+    const updated=await updateBranchDestinations(pool,body?.destinations);
+    log(JSON.stringify({event:'admin_branch_destinations_updated',count:updated.length}));
+    return send(200,{ok:true,updated});
+   }catch(e){return send(400,{error:e.message||'Confira os números de destino.'});}
+  }
   const match=/^\/admin\/api\/profiles\/(forp_0[123])(?:\/(preview))?$/.exec(path);
   if(!match)return send(404,{error:'Não encontrado'});
   const [,id,preview]=match;
@@ -56,7 +68,7 @@ export function createAdmin({pool,diagnostics,commercial,sessionControl,password
   const body=await readJson(req);let settings;
   try{settings=validateSettings(body?.settings);if(!body?.settings)throw Error('missing');}catch{return send(400,{error:'Confira os horários, dias, mensagens e variáveis permitidas.'});}
   if(preview){
-   const p=await loadProfile(pool,id);const profile=makeProfile(id,p.branches.map(b=>b.id),settings);const open=body.open===true;
+   const p=await loadProfile(pool,id);const destinations=Object.fromEntries(p.branches.map(b=>[b.id,b.destinationPhone]));const profile=makeProfile(id,p.branches.map(b=>b.id),settings,destinations);const open=body.open===true;
    const first=decideProfile({type:'text',text:{body:'MENU'}},null,profile,open);
    const branch=profile.branches.find(b=>b.id===body.branch);const second=first?.next==='menu'&&branch?decideProfile({type:'interactive',interactive:{type:'list_reply',list_reply:{id:branch.id}}},'menu',profile,open):null;
    return send(200,{first:first?.payload??null,second:second?.payload??null});

@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {confirmedRoutes,makeProfile,decideProfile,profileOpen,validateSettings,loadProfile} from '../src/profiles.js';
+import {confirmedRoutes,makeProfile,decideProfile,profileOpen,validateSettings,loadProfile,normalizeDestinationPhone,updateBranchDestinations} from '../src/profiles.js';
 import {sanitizeIntent} from '../src/persistence.js';
-const profile=(id,settings={})=>makeProfile(id,Object.keys(confirmedRoutes).filter(k=>confirmedRoutes[k]===id),settings);
+const profile=(id,settings={})=>makeProfile(id,Object.keys(confirmedRoutes).filter(k=>confirmedRoutes[k]===id),settings,id==='forp_02'?{cambui:'3588850459'}:id==='forp_01'?{braganca:'5511914622444'}:{joanopolis:'5511999903346'});
 const text=body=>({type:'text',text:{body}});
 const click=id=>({type:'interactive',interactive:{type:'list_reply',list_reply:{id}}});
 test('saudação direta para 2444 e 3346, sem menu nem repetição',()=>{
@@ -19,7 +19,9 @@ test('0459 mostra apenas as três unidades mineiras e mantém a conversa',()=>{
   assert.deepEqual(first.payload.interactive.action.sections[0].rows.map(r=>r.id),['monte_verde','camanducaia','cambui']);
   for(const [i,b] of p.branches.entries()){
    for(const msg of [click(b.id),sanitizeIntent(text(String(i+1))),text(b.name)]){
-    const plan=decideProfile(msg,'menu',p,open);assert.equal(plan.branch,b.id);assert.equal(plan.routeStatus,'same_number');assert.match(plan.payload.text.body,new RegExp(b.name));assert.doesNotMatch(plan.payload.text.body,/wa\.me/);assert.equal(plan.payload.text.body.includes('fora do expediente'),!open);
+    const plan=decideProfile(msg,'menu',p,open);assert.equal(plan.branch,b.id);assert.match(plan.payload.text.body,new RegExp(b.name));assert.equal(plan.payload.text.body.includes('fora do expediente'),!open);
+    if(b.id==='cambui'){assert.equal(plan.routeStatus,'link_offered');assert.match(plan.payload.text.body,/https:\/\/wa\.me\/553588850459\?text=/);assert.match(plan.payload.text.body,/nova conversa com a unidade/);}
+    else{assert.equal(plan.routeStatus,'destination_pending');assert.match(plan.payload.text.body,/número exclusivo de WhatsApp desta unidade ainda está sendo confirmado/);assert.doesNotMatch(plan.payload.text.body,/wa\.me/);}
    }
   }
   assert.equal(decideProfile(click('braganca'),'menu',p,open).next,'reminded');assert.equal(decideProfile(text('5'),'reminded',p,open),null);assert.equal(decideProfile(text('MENU'),'handoff',p,open).next,'menu');
@@ -33,6 +35,22 @@ test('horário configurável, minuto exato, fuso, dias e espera manual',()=>{
 });
 test('configuração inválida falha fechada e perfil carregado do banco',async()=>{
  for(const bad of [{start:'25:00'},{days:[]},{end:'07:00'},{busy:'true'},{messages:{menuOpen:'{invalid}'}},{messages:{prompt:'x'.repeat(701)}}])assert.throws(()=>validateSettings(bad));
- const mock={query:async(q,args)=>{assert.deepEqual(args,['forp_03']);return {rows:[{branch_ids:['joanopolis'],settings:{start:'09:00'}}]};}};
+ const mock={query:async(q,args)=>{assert.deepEqual(args,['forp_03']);return {rows:[{branch_ids:['joanopolis'],branch_destinations:{joanopolis:'5511999903346'},settings:{start:'09:00'}}]};}};
  const p=await loadProfile(mock,'forp_03');assert.equal(p.settings.start,'09:00');assert.equal(p.branches[0].id,'joanopolis');assert.throws(()=>makeProfile('forp_03',[]));
+});
+
+test('normaliza destino nacional, inclui codigo do Brasil e rejeita telefones invalidos',()=>{
+ assert.equal(normalizeDestinationPhone('3588850459'),'553588850459');
+ assert.equal(normalizeDestinationPhone('+55 (35) 8885-0459'),'553588850459');
+ assert.equal(normalizeDestinationPhone('5511914622444'),'5511914622444');
+ assert.equal(normalizeDestinationPhone(''),null);
+ for(const value of ['12345','abc','5500000000000','551234567'])assert.throws(()=>normalizeDestinationPhone(value));
+});
+test('atualiza destinos individuais no banco de forma atomica e permite limpar numero pendente',async()=>{
+ const calls=[];const pool={connect:async()=>({query:async(q,args=[])=>{calls.push([q,args]);return {rowCount:1}},release:()=>{}})};
+ const result=await updateBranchDestinations(pool,{cambui:'3588850459',monte_verde:null});
+ assert.deepEqual(result,[{id:'cambui',phone:'553588850459'},{id:'monte_verde',phone:null}]);
+ assert.deepEqual(calls.filter(([q])=>q.startsWith('UPDATE')).map(([,a])=>a),[['cambui','553588850459'],['monte_verde',null]]);
+ assert.equal(calls.at(-1)[0],'COMMIT');
+ await assert.rejects(()=>updateBranchDestinations(pool,{unidade_inexistente:'11999999999'}));
 });
