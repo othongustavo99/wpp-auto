@@ -79,8 +79,9 @@ export function createWahaClient({base,key,session=SESSION,expected,recipients=[
  const updateSession=(name,body)=>request(sessionPath(name),body,'PUT');
  const startSession=name=>request(sessionPath(name)+'/start',{});
  const stopSession=name=>request(sessionPath(name)+'/stop',{});
+ const logoutSession=name=>request(sessionPath(name)+'/logout',{});
  const getQR=name=>request('/api/'+encodeURIComponent(name)+'/auth/qr?format=image');
- return {list,own,checkIdentity,send,matchRecipient,remember,createSession,updateSession,startSession,stopSession,getQR};
+ return {list,own,checkIdentity,send,matchRecipient,remember,createSession,updateSession,startSession,stopSession,logoutSession,getQR};
 }
 export function formatPayload(payload){
  if(payload?.type==='text'&&typeof payload.text?.body==='string')return payload.text.body;

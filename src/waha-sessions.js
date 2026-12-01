@@ -19,6 +19,18 @@ export function createSessionControl({client,config,webhookUrl='http://wpp-auto.
   async status(){return summarize(await find());},
   async start(){return exclusive(async()=>{guard();const s=await find();if(!s){await client.createSession({name:session,start:true,config:sessionConfig});}else{if(!owned(s))throw fail('Sessão existente não pertence ao painel. Não será modificada.');if(s.status==='STOPPED'){await client.updateSession(session,{name:session,config:sessionConfig});await client.startSession(session);}else if(s.status==='FAILED'){throw fail('Sessão falhou. Pare a sessão antes de tentar novamente.');}}return summarize(await find());});},
   async stop(){return exclusive(async()=>{const s=await find();if(s&&!owned(s))throw fail('Sessão existente não pertence ao painel.');if(s&&s.status!=='STOPPED')await client.stopSession(session);return summarize(await find());});},
+  async reset(){return exclusive(async()=>{
+   guard();const original=await find();
+   if(!original||!owned(original))throw fail('Sessão de teste do painel não encontrada. Não será alterada.');
+   if(original.status!=='STOPPED')await client.stopSession(session);
+   // WAHA removes only this session's credentials and keeps its configuration.
+   // Never delete the shared volume or modify a session not owned by this panel.
+   await client.logoutSession(session);
+   const cleared=await find();
+   if(!cleared){await client.createSession({name:session,start:true,config:sessionConfig});}
+   else {if(!owned(cleared))throw fail('A sessão foi alterada externamente. Não será adotada.');await client.updateSession(session,{name:session,config:sessionConfig});if(cleared.status==='STOPPED'||cleared.status==='FAILED')await client.startSession(session);}
+   return summarize(await find());
+  });},
   async qr(){guard();if(changing)throw fail('Outra operação em andamento');const s=await find();if(!owned(s)||s.status!=='SCAN_QR_CODE')throw fail('QR indisponível: atualize o estado da sessão.');const image=await client.getQR(session);if(image?.mimetype!=='image/png'||typeof image.data!=='string'||image.data.length>400000||!/^[A-Za-z0-9+/]+={0,2}$/.test(image.data)||!Buffer.from(image.data,'base64').subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))throw fail('Imagem QR inválida',502);return {mimetype:'image/png',data:image.data};}
  };
 }

@@ -1,7 +1,7 @@
 import {createHmac,createHash,timingSafeEqual,randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {profileIds,loadProfile,validateSettings,makeProfile,decideProfile} from './profiles.js';
-const assets=new Map([['/admin',['index.html','text/html; charset=utf-8']],['/admin/',['index.html','text/html; charset=utf-8']],['/admin/style.css',['style.css','text/css; charset=utf-8']],['/admin/app.js',['app.js','text/javascript; charset=utf-8']]].map(([path,[file,type]])=>[path,{type,body:readFileSync(new URL('../public/'+file,import.meta.url))}]));
+const assets=new Map([['/admin',['index.html','text/html; charset=utf-8']],['/admin/',['index.html','text/html; charset=utf-8']],['/admin/style.css',['style.css','text/css; charset=utf-8']],['/admin/app.js',['app.js','text/javascript; charset=utf-8']],['/admin/session-recovery.js',['session-recovery.js','text/javascript; charset=utf-8']]].map(([path,[file,type]])=>[path,{type,body:readFileSync(new URL('../public/'+file,import.meta.url))}]));
 const same=(a,b)=>timingSafeEqual(createHash('sha256').update(String(a)).digest(),createHash('sha256').update(String(b)).digest());
 const COOKIE='__Host-connect_session', TTL=8*60*60;
 const cookie=(value,age)=>`${COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${age}`;
@@ -34,7 +34,7 @@ export function createAdmin({pool,diagnostics,commercial,sessionControl,password
   if(path.startsWith('/admin/api/waha-session/')){
    if(!sessionControl)return send(503,{error:'Conexão indisponível'});
    const action=path.slice('/admin/api/waha-session/'.length);
-   if(!['status','start','stop','qr'].includes(action))return send(404,{error:'Não encontrado'});
+   if(!['status','start','stop','reset','qr'].includes(action))return send(404,{error:'Não encontrado'});
    if(req.method!==(['status','qr'].includes(action)?'GET':'POST'))return send(405,{error:'Método inválido'});
    try{return send(200,await sessionControl[action]());}catch(e){if(e.status)return send(e.status,{error:e.message});return send(502,{error:'Falha na API WAHA'+(Number.isInteger(e.httpStatus)?' (HTTP '+e.httpStatus+')':'')+'. Confira os logs privados.'});}
   }
