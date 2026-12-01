@@ -1,6 +1,6 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
 import {createPersistentAutomation} from './persistence.js';
-import {forpNumbers} from './routing.js';
+import {forpNumbers} from './numbers.js';
 const digits=v=>typeof v==='string'&&/^\d{8,15}$/.test(v);
 const userId=v=>typeof v==='string'&&/^\d{8,15}@c\.us$/.test(v)?v.split('@')[0]:null;
 const directChat=v=>typeof v==='string'&&/^\d{8,20}@(c\.us|lid)$/.test(v);

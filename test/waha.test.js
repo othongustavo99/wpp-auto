@@ -23,7 +23,7 @@ test('normaliza somente mensagens diretas recentes, sem anexos, do teste autoriz
 });
 test('menu WAHA numerado com a ordem correta; seleção pelo numero e nome',()=>{
  const p=makeProfile('forp_02',['cambui','monte_verde','camanducaia']);const plan=decideProfile({type:'text',text:{body:'oi'}},null,p,true);
- assert.match(formatPayload(plan.payload),/1 — Monte Verde\n2 — Camanducaia\n3 — Cambuí/);assert.equal(decideProfile({type:'text',text:{body:'2'}},'menu',p,true).branch,'camanducaia');assert.equal(decideProfile({type:'text',text:{body:'Cambuí'}},'menu',p,true).branch,'cambui');
+ assert.match(formatPayload(plan.payload),/1 — Cambuí\n2 — Monte Verde\n3 — Camanducaia/);assert.equal(decideProfile({type:'text',text:{body:'2'}},'menu',p,true).branch,'monte_verde');assert.equal(decideProfile({type:'text',text:{body:'Cambuí'}},'menu',p,true).branch,'cambui');
 });
 test('WAHA REST autenticada, checagem de identidade antes do envio; sem credenciais no corpo',async()=>{
  const calls=[];let own=expected;const client=createWahaClient({...config,fetchImpl:async(url,opts)=>{calls.push([url,opts]);return json(url.endsWith('/sendText')?{id:'out-123'}:url.includes('/contacts/check-exists?')?{numberExists:true,chatId:to+'@c.us'}:{name:session,status:'WORKING',me:{id:own+'@c.us'}});}});

@@ -5,7 +5,6 @@ import {readWahaConfig,createWahaClient,createWahaDiagnostics,createWahaTranspor
 import {createSessionControl} from './waha-sessions.js';
 import { migrate } from './persistence.js';
 import {createAdmin} from './admin.js';
-import {parseRoutes,applyRoutes} from './routing.js';
 
 const equal = (a,b) => timingSafeEqual(createHash('sha256').update(String(a)).digest(), createHash('sha256').update(String(b)).digest());
 const safeCode = v => typeof v === 'number' && Number.isSafeInteger(v) ? v : undefined;
@@ -73,10 +72,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
  const env=process.env,port=Number(env.PORT||8080);
  async function start(){
   if(env.WHATSAPP_PROVIDER!=='waha'||!env.DATABASE_URL)throw Error('Configure WHATSAPP_PROVIDER=waha e DATABASE_URL');
-  const config=readWahaConfig(env),routes=parseRoutes(env.FORP_BRANCH_ROUTES);
+  const config=readWahaConfig(env);
   const {Pool}=await import('pg');const pool=new Pool({connectionString:env.DATABASE_URL,max:5,connectionTimeoutMillis:5000,statement_timeout:5000});
   pool.on('error',()=>console.error(JSON.stringify({event:'database_pool_error'})));
-  await migrate(pool);await applyRoutes(pool,routes);await registerWahaTest(pool);
+  await migrate(pool);await registerWahaTest(pool);
   // Legacy queue is never consumed in this runtime; remove pending identifiers/intents from retired transport.
   await pool.query("UPDATE connect_events SET status='expired',recipient=NULL,intent=NULL,finished_at=now() WHERE number_id<>'waha_test' AND status IN ('pending','processing')");
   console.log(JSON.stringify({event:'database_migrated',phase:12}));

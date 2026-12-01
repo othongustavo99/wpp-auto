@@ -1,43 +1,43 @@
-# 40Hz Connect — Fase 12 (v0.12.0)
+# 40Hz Connect — Fase 12 · Correção 12.1 (v0.12.1)
 
 ## Objetivo
 
-Esta fase implementa o atendimento por número de entrada e o encaminhamento por unidade, preservando WAHA/NOWEB, o backend Node.js, PostgreSQL e o painel administrativo existentes.
+Ajustar o atendimento da FORP para que a conversa permaneça sempre no número de WhatsApp em que o cliente iniciou o contato. **Não existem links `wa.me`, encaminhamento para outro número ou transferência para conversas externas.**
 
-### Números de entrada da FORP
+## Comportamento confirmado
 
-| Número de entrada | Perfil | Comportamento |
+| Número de entrada | Comportamento | Conversa |
 |---|---|---|
-| `(11) 91462-2444` | `forp_01` | Saudação direta e exclusiva para Bragança Paulista; não apresenta menu |
-| `(11) 99990-3346` | `forp_03` | Saudação direta e exclusiva para Joanópolis; não apresenta menu |
-| `(35) 98885-0459` | `forp_02` | Menu com Monte Verde, Camanducaia e Cambuí |
+| `(11) 91462-2444` | Saudação exclusiva da unidade Bragança Paulista | Continua neste número |
+| `(11) 99990-3346` | Saudação exclusiva da unidade Joanópolis | Continua neste número |
+| `(35) 98885-0459` | Menu com Cambuí, Monte Verde e Camanducaia | Continua neste número após a seleção |
 
-### Destinos das unidades mineiras
+### Menu do número regional (final 0459)
 
-- **Cambuí:** número informado `3588850459`, normalizado para `553588850459` (`+55 35 8885-0459`). A normalização acrescenta somente o código do Brasil `55`; não acrescenta o nono dígito. Confirme que essa sequência é o WhatsApp correto da unidade antes de disponibilizar o link a clientes.
-- **Monte Verde:** destino ainda não informado; permanece sem link.
-- **Camanducaia:** destino ainda não informado; permanece sem link.
+A ordem aprovada é:
 
-Quando o cliente escolher uma unidade com destino cadastrado, o bot envia um link `wa.me` com mensagem pré-preenchida. O link abre **uma nova conversa** com o WhatsApp da unidade e o cliente precisa tocar em **Enviar**. O WhatsApp não permite mover/transferir automaticamente a conversa atual entre números independentes. Para unidades sem destino confirmado, o sistema avisa que o número ainda está pendente e não gera um link incorreto.
+1. Cambuí
+2. Monte Verde
+3. Camanducaia
 
-## O que foi implementado
+Depois da escolha, o bot envia uma segunda saudação identificando a unidade selecionada. Essa seleção fica registrada na sessão do atendimento no PostgreSQL; a conversa continua no mesmo WhatsApp `0459`. Em seguida, o robô deixa a conversa para a equipe humana e não responde a cada mensagem. O cliente pode enviar `MENU` para reabrir a seleção.
 
-- Saudações diretas personalizadas por perfil de entrada (Bragança e Joanópolis).
-- Menu de três opções no perfil do número `0459`.
-- Seleção por número (`1`, `2`, `3`), nome da unidade ou resposta de lista quando disponível.
-- Link direto para o WhatsApp de destino depois da escolha da unidade.
-- Mensagem segura quando o destino ainda não foi confirmado.
-- Nova coluna `connect_branches.destination_phone`, criada pela migração `005_branch_destinations.sql`.
-- Valores iniciais para Bragança, Joanópolis e Cambuí; Monte Verde e Camanducaia continuam vazios.
-- Nova seção **WhatsApp de destino** no painel para editar os números posteriormente sem novo deploy.
-- Validação de DDD/telefone brasileiro e salvamento transacional no PostgreSQL.
-- Prévia do painel usa o mesmo motor de mensagens que o webhook.
-- Estado de atendimento humano continua persistido: depois da seleção, o bot não responde a cada mensagem. `MENU` permite voltar ao menu.
+## O que mudou nesta correção
 
-## Instalação/atualização
+- Removidos os links externos e a lógica de números de destino por unidade.
+- Removida a seção **WhatsApp de destino** do painel administrativo.
+- Removidas as rotas administrativas que cadastravam telefones externos de unidade.
+- O número `0459` mantém Cambuí, Monte Verde e Camanducaia na mesma conversa.
+- A confirmação após a escolha informa claramente a unidade e que o atendimento continua neste mesmo WhatsApp.
+- Bragança e Joanópolis permanecem com saudações diretas, sem menu.
+- A ordem do menu regional foi ajustada para Cambuí, Monte Verde e Camanducaia.
+- A migração `006_in_chat_unit_selection.sql` atualiza os textos-padrão antigos no PostgreSQL e limpa os telefones de destino obsoletos da coluna legada, se ela existir.
+- A coluna `destination_phone` pode permanecer fisicamente no banco antigo, mas o código desta versão não a consulta nem a utiliza. Não é necessário apagar ou recriar o banco.
+
+## Atualização do projeto
 
 1. Faça backup do repositório e do PostgreSQL.
-2. Extraia este ZIP sobre a raiz do projeto atual, substituindo os arquivos. Preserve `.git` e quaisquer `.env` privados; não adicione `.env` ao repositório.
+2. Extraia este ZIP sobre a raiz do projeto atual, substituindo os arquivos. Preserve a pasta `.git` e arquivos privados (`.env`).
 3. No terminal do VS Code, execute:
 
    ```powershell
@@ -45,49 +45,47 @@ Quando o cliente escolher uma unidade com destino cadastrado, o bot envia um lin
    npm test
    ```
 
-4. Envie ao GitHub:
+4. Envie as alterações ao GitHub:
 
    ```powershell
    git add .
-   git commit -m "Fase 12 - Encaminhamento por unidade"
+   git commit -m "Fase 12.1 - Atendimento na mesma conversa"
    git push
    ```
 
-5. O Railway fará o deploy. A migração 005 será aplicada automaticamente no serviço `wpp-auto`; não apague nem recrie o banco ou o volume WAHA.
+5. O Railway fará o deploy. O backend executará automaticamente a migração 006. Não exclua nem recrie o PostgreSQL, o serviço WAHA ou o volume de sessões.
 
-## Configuração dos destinos no painel
+## Variáveis e configuração
 
-Após o deploy, abra `/admin` e entre com a senha administrativa. A seção **WhatsApp de destino** lista as cinco unidades.
+- Não são necessárias novas variáveis.
+- `WHATSAPP_PROVIDER=waha` e `WHATSAPP_DEFAULT_ENGINE=NOWEB` permanecem como estão.
+- Mantenha `FORP_PRODUCTION_ENABLED=false` durante os testes com a sessão piloto.
+- `WAHA_AUTOMATION_ENABLED` pode ser habilitada apenas durante um teste controlado e restrito ao destinatário autorizado.
+- Se existir a variável antiga `FORP_BRANCH_ROUTES`, ela deixou de ser usada pelo código. Pode ser removida do Railway após o deploy, sem substituí-la por outra.
 
-- Informe DDD + número (10 dígitos para fixo ou 11 para celular), com ou sem pontuação. O sistema acrescenta `55` ao salvar.
-- Cambuí deve aparecer como `553588850459`.
-- Deixe Monte Verde e Camanducaia em branco até receber os números confirmados.
-- Bragança e Joanópolis são preenchidos com seus próprios números de entrada, pois atendem diretamente nesses números.
-- Clique em **Salvar destinos**. As próximas mensagens passam a usar os valores salvos no banco; nenhum deploy adicional é necessário.
+## Teste controlado
 
-A tela de prévia do perfil `forp_02` mostra o texto e o link de destino quando a unidade selecionada tem número cadastrado.
+Use somente a sessão de teste já pareada e o destinatário de teste autorizado. Não conecte os números comerciais nem use dados de pacientes.
 
-## Teste com o número piloto
+1. Com `FORP_TEST_PROFILE=forp_02`, envie `Olá` ou `MENU` para a sessão de teste.
+2. O menu deve apresentar: `1 — Cambuí`, `2 — Monte Verde`, `3 — Camanducaia`.
+3. Envie `1`. O bot deve confirmar que o atendimento é referente à unidade Cambuí e que continua pelo mesmo WhatsApp.
+4. Envie outra mensagem comum. O bot não deve responder automaticamente; a conversa fica para a equipe humana.
+5. Envie `MENU`. O menu deve ser apresentado novamente.
+6. Repita com `2` e `3`, confirmando Monte Verde e Camanducaia.
+7. Para testar saudações diretas, altere temporariamente `FORP_TEST_PROFILE` para `forp_01` (Bragança) e `forp_03` (Joanópolis), sempre usando a sessão de teste e o destinatário autorizado. Esses valores apenas simulam os perfis; não conectam os números oficiais.
+8. Ao terminar, defina `WAHA_AUTOMATION_ENABLED=false`.
 
-Esta fase mantém o modo de teste e não ativa números comerciais. Use apenas a sessão de teste autorizada e o destinatário de teste, nunca conversas de clientes ou dados médicos.
+## Segurança e limites
 
-1. Confirme `WAHA_AUTOMATION_ENABLED=true` somente durante o teste controlado e mantenha `WHATSAPP_AUTOMATION_ENABLED=false` e `FORP_PRODUCTION_ENABLED=false`.
-2. Com `FORP_TEST_PROFILE=forp_02`, envie `MENU` para a sessão piloto.
-3. Selecione `1` (Monte Verde) e `2` (Camanducaia): como os números ainda estão pendentes, o bot deve informar que não há link configurado e orientar a digitar `MENU`.
-4. Selecione `3` (Cambuí): o bot deve incluir um link `https://wa.me/553588850459?...` com mensagem pré-preenchida.
-5. Para simular as saudações diretas, configure temporariamente `FORP_TEST_PROFILE=forp_01` (Bragança) ou `forp_03` (Joanópolis) e faça novo teste com o destinatário autorizado. Isso apenas simula o perfil no número de teste; não conecta os números oficiais.
-6. Após o teste, desligue `WAHA_AUTOMATION_ENABLED=false`.
-
-## Limites desta fase
-
-- O piloto ainda usa uma sessão WAHA de teste (`connect_test`) e simula um perfil por vez. A conexão simultânea dos três números oficiais e a identificação real da linha de entrada serão uma etapa posterior; não conecte números da FORP ainda.
-- O link `wa.me` abre nova conversa, não transfere mensagens nem histórico entre números. O cliente precisa tocar em Enviar.
-- Antes da implantação, é preciso testar se o número informado para Cambuí está registrado no WhatsApp e obter os destinos de Monte Verde e Camanducaia.
-- WAHA/NOWEB é uma integração não oficial, com risco de desconexão ou bloqueio pelo WhatsApp. Use apenas com ciência e autorização da FORP.
-- O teste que acessa PostgreSQL real é opcional e só roda se `TEST_DATABASE_URL` apontar para um banco descartável. No ambiente local sem essa variável, ele é ignorado.
+- Os três números comerciais da FORP permanecem sem ativação nesta fase.
+- O piloto opera uma única sessão WAHA (`connect_test`) por vez; o suporte a três sessões comerciais simultâneas será tratado em etapa própria.
+- WAHA/NOWEB é integração não oficial, sujeita a desconexões, mudanças do WhatsApp e possível bloqueio. A FORP deve aprovar conscientemente esse risco antes da produção.
+- O estado da escolha de unidade é persistido no PostgreSQL por contato e número de entrada.
+- A automação não detecta se um atendente está efetivamente disponível; o aviso de equipe ocupada é configurável manualmente.
 
 ## Validação local
 
-- 65 testes aprovados.
-- 1 teste de integração com PostgreSQL real ignorado por ausência de `TEST_DATABASE_URL`.
-- A validação final de migração, navegação do painel, links e entrega no WAHA deve ser feita no Railway e nos telefones de teste.
+- **58 testes aprovados.**
+- **1 teste de integração com PostgreSQL real ignorado** porque `TEST_DATABASE_URL` não foi configurada neste ambiente. A migração e a persistência real ainda precisam ser verificadas no Railway após o deploy.
+- A validação final de mensagens deve ser feita com os dois telefones de teste antes de qualquer número comercial.

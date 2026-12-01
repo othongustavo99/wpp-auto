@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 
 export const branches = Object.freeze([
-  {id:'cambui',name:'Cambuí'}, {id:'camanducaia',name:'Camanducaia'},
-  {id:'monte_verde',name:'Monte Verde'}, {id:'joanopolis',name:'Joanópolis'},
+  {id:'cambui',name:'Cambuí'}, {id:'monte_verde',name:'Monte Verde'},
+  {id:'camanducaia',name:'Camanducaia'}, {id:'joanopolis',name:'Joanópolis'},
   {id:'braganca',name:'Bragança Paulista'},
 ]);
 const normalize = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase();

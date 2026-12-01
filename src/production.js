@@ -1,5 +1,5 @@
 import {createHmac} from 'node:crypto';
-import {forpNumbers} from './routing.js';
+import {forpNumbers} from './numbers.js';
 import {createMetaSender} from './automation.js';
 import {createDiagnostics} from './diagnostics.js';
 import {createPersistentAutomation} from './persistence.js';

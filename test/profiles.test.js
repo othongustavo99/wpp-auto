@@ -1,30 +1,41 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {confirmedRoutes,makeProfile,decideProfile,profileOpen,validateSettings,loadProfile,normalizeDestinationPhone,updateBranchDestinations} from '../src/profiles.js';
+import {profileAssignments,makeProfile,decideProfile,profileOpen,validateSettings,loadProfile,branchOrder} from '../src/profiles.js';
 import {sanitizeIntent} from '../src/persistence.js';
-const profile=(id,settings={})=>makeProfile(id,Object.keys(confirmedRoutes).filter(k=>confirmedRoutes[k]===id),settings,id==='forp_02'?{cambui:'3588850459'}:id==='forp_01'?{braganca:'5511914622444'}:{joanopolis:'5511999903346'});
+const profile=(id,settings={})=>makeProfile(id,profileAssignments[id],settings);
 const text=body=>({type:'text',text:{body}});
 const click=id=>({type:'interactive',interactive:{type:'list_reply',list_reply:{id}}});
 test('saudação direta para 2444 e 3346, sem menu nem repetição',()=>{
  for(const [id,name,branch] of [['forp_01','Bragança Paulista','braganca'],['forp_03','Joanópolis','joanopolis']]){
   const p=profile(id);for(const open of [true,false]){
    const plan=decideProfile(text('oi'),null,p,open);
-   assert.equal(plan.branch,branch);assert.equal(plan.payload.type,'text');assert.equal(plan.routeStatus,'same_number');assert.match(plan.payload.text.body,new RegExp(name));assert.equal(plan.payload.text.body.includes('fora do expediente'),!open);assert.doesNotMatch(plan.payload.text.body,/wa\.me/);assert.equal(decideProfile(text('mais'),plan.next,p,open),null);
+   assert.equal(plan.branch,branch);assert.equal(plan.next,'handoff');assert.equal(plan.payload.type,'text');
+   assert.match(plan.payload.text.body,new RegExp(name));assert.equal(plan.payload.text.body.includes('fora do expediente'),!open);
+   assert.doesNotMatch(plan.payload.text.body,/wa\.me|WhatsApp da unidade desejada|selecione uma unidade/i);
+   assert.equal(decideProfile(text('mais'),plan.next,p,open),null);
+   assert.equal(decideProfile(text('MENU'),plan.next,p,open),null,'números de atendimento direto não reabrem menus');
   }
  }
 });
-test('0459 mostra apenas as três unidades mineiras e mantém a conversa',()=>{
- const p=profile('forp_02');for(const open of [true,false]){
+test('0459 mostra Cambuí, Monte Verde e Camanducaia nesta ordem e mantém a conversa',()=>{
+ const p=profile('forp_02');assert.deepEqual(p.branches.map(b=>b.id),['cambui','monte_verde','camanducaia']);
+ for(const open of [true,false]){
   const first=decideProfile(text('oi'),null,p,open);assert.equal(first.next,'menu');
-  assert.deepEqual(first.payload.interactive.action.sections[0].rows.map(r=>r.id),['monte_verde','camanducaia','cambui']);
+  assert.match(first.payload.interactive.body.text,/Este número atende Cambuí, Monte Verde e Camanducaia/);
+  assert.deepEqual(first.payload.interactive.action.sections[0].rows.map(r=>r.id),['cambui','monte_verde','camanducaia']);
   for(const [i,b] of p.branches.entries()){
    for(const msg of [click(b.id),sanitizeIntent(text(String(i+1))),text(b.name)]){
-    const plan=decideProfile(msg,'menu',p,open);assert.equal(plan.branch,b.id);assert.match(plan.payload.text.body,new RegExp(b.name));assert.equal(plan.payload.text.body.includes('fora do expediente'),!open);
-    if(b.id==='cambui'){assert.equal(plan.routeStatus,'link_offered');assert.match(plan.payload.text.body,/https:\/\/wa\.me\/553588850459\?text=/);assert.match(plan.payload.text.body,/nova conversa com a unidade/);}
-    else{assert.equal(plan.routeStatus,'destination_pending');assert.match(plan.payload.text.body,/número exclusivo de WhatsApp desta unidade ainda está sendo confirmado/);assert.doesNotMatch(plan.payload.text.body,/wa\.me/);}
+    const plan=decideProfile(msg,'menu',p,open);assert.equal(plan.branch,b.id);assert.equal(plan.next,'handoff');
+    assert.match(plan.payload.text.body,new RegExp(b.name));assert.equal(plan.payload.text.body.includes('fora do expediente'),!open);
+    assert.match(plan.payload.text.body,/mesmo WhatsApp/);
+    assert.match(plan.payload.text.body,/informe seu nome, empresa e motivo do contato/);
+    assert.doesNotMatch(plan.payload.text.body,/wa\.me|novo número|número exclusivo|redirecion|transfer/i);
+    assert.equal(decideProfile(text('preciso de ajuda'),plan.next,p,open),null,'após a escolha, a equipe humana assume');
    }
   }
-  assert.equal(decideProfile(click('braganca'),'menu',p,open).next,'reminded');assert.equal(decideProfile(text('5'),'reminded',p,open),null);assert.equal(decideProfile(text('MENU'),'handoff',p,open).next,'menu');
+  assert.equal(decideProfile(click('braganca'),'menu',p,open).next,'reminded');
+  assert.equal(decideProfile(text('5'),'reminded',p,open),null);
+  assert.equal(decideProfile(text('MENU'),'handoff',p,open).next,'menu','MENU reinicia a escolha no número regional');
  }
 });
 test('horário configurável, minuto exato, fuso, dias e espera manual',()=>{
@@ -35,22 +46,10 @@ test('horário configurável, minuto exato, fuso, dias e espera manual',()=>{
 });
 test('configuração inválida falha fechada e perfil carregado do banco',async()=>{
  for(const bad of [{start:'25:00'},{days:[]},{end:'07:00'},{busy:'true'},{messages:{menuOpen:'{invalid}'}},{messages:{prompt:'x'.repeat(701)}}])assert.throws(()=>validateSettings(bad));
- const mock={query:async(q,args)=>{assert.deepEqual(args,['forp_03']);return {rows:[{branch_ids:['joanopolis'],branch_destinations:{joanopolis:'5511999903346'},settings:{start:'09:00'}}]};}};
- const p=await loadProfile(mock,'forp_03');assert.equal(p.settings.start,'09:00');assert.equal(p.branches[0].id,'joanopolis');assert.throws(()=>makeProfile('forp_03',[]));
+ let query='';const mock={query:async(q,args)=>{query=q;assert.deepEqual(args,['forp_03']);return {rows:[{branch_ids:['joanopolis'],settings:{start:'09:00'}}]};}};
+ const p=await loadProfile(mock,'forp_03');assert.equal(p.settings.start,'09:00');assert.equal(p.branches[0].id,'joanopolis');assert.doesNotMatch(query,/destination_phone/);assert.throws(()=>makeProfile('forp_03',[]));
 });
-
-test('normaliza destino nacional, inclui codigo do Brasil e rejeita telefones invalidos',()=>{
- assert.equal(normalizeDestinationPhone('3588850459'),'553588850459');
- assert.equal(normalizeDestinationPhone('+55 (35) 8885-0459'),'553588850459');
- assert.equal(normalizeDestinationPhone('5511914622444'),'5511914622444');
- assert.equal(normalizeDestinationPhone(''),null);
- for(const value of ['12345','abc','5500000000000','551234567'])assert.throws(()=>normalizeDestinationPhone(value));
-});
-test('atualiza destinos individuais no banco de forma atomica e permite limpar numero pendente',async()=>{
- const calls=[];const pool={connect:async()=>({query:async(q,args=[])=>{calls.push([q,args]);return {rowCount:1}},release:()=>{}})};
- const result=await updateBranchDestinations(pool,{cambui:'3588850459',monte_verde:null});
- assert.deepEqual(result,[{id:'cambui',phone:'553588850459'},{id:'monte_verde',phone:null}]);
- assert.deepEqual(calls.filter(([q])=>q.startsWith('UPDATE')).map(([,a])=>a),[['cambui','553588850459'],['monte_verde',null]]);
- assert.equal(calls.at(-1)[0],'COMMIT');
- await assert.rejects(()=>updateBranchDestinations(pool,{unidade_inexistente:'11999999999'}));
+test('ordem de atendimento documentada não contém destinos externos',()=>{
+ assert.deepEqual(branchOrder,['cambui','monte_verde','camanducaia','braganca','joanopolis']);
+ const p=profile('forp_02');for(const b of p.branches){const x=decideProfile(text('menu'),null,p,true);const y=decideProfile(text(String(p.branches.indexOf(b)+1)),'menu',p,true);assert.match(y.payload.text.body,new RegExp(b.name));assert.doesNotMatch(y.payload.text.body,/https?:\/\/|wa\.me/);}
 });
