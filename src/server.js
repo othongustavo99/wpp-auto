@@ -4,13 +4,14 @@ import { pathToFileURL } from 'node:url';
 import {readWahaConfig,createWahaClient,createWahaDiagnostics,createWahaTransport,registerWahaTest,checkSignature} from './waha.js';
 import {createSessionControl} from './waha-sessions.js';
 import {createWahaMultiSessionManager} from './waha-multi-sessions.js';
+import {createWahaCommercialWebhook} from './waha-commercial-webhook.js';
 import { migrate } from './persistence.js';
 import {createAdmin} from './admin.js';
 
 const equal = (a,b) => timingSafeEqual(createHash('sha256').update(String(a)).digest(), createHash('sha256').update(String(b)).digest());
 const safeCode = v => typeof v === 'number' && Number.isSafeInteger(v) ? v : undefined;
 const maskId = v => typeof v === 'string' && v.length > 8 ? v.slice(-8) : undefined;
-export function createApp({ verifyToken, appSecret, automation, databaseCheck, admin, diagnostics, waha, log = console.log }) {
+export function createApp({ verifyToken, appSecret, automation, databaseCheck, admin, diagnostics, waha, commercialWaha, log = console.log }) {
   if (!waha && (!verifyToken || !appSecret)) throw new Error('Defina WHATSAPP_VERIFY_TOKEN e META_APP_SECRET');
   return createServer(async (req, res) => {
     const send = (code, text, type = 'text/plain; charset=utf-8') => { res.writeHead(code, {'Content-Type':type,'Cache-Control':'no-store'}); res.end(text); };
@@ -29,7 +30,9 @@ export function createApp({ verifyToken, appSecret, automation, databaseCheck, a
         const raw=Buffer.concat(chunks);
         if(!checkSignature(raw,req.headers,waha.hookSecret)){log(JSON.stringify({event:'waha_webhook_rejected',reason:'signature'}));return send(401,'Invalid signature');}
         let event;try{event=JSON.parse(raw.toString('utf8'));}catch{return send(400,'Invalid JSON');}
-        await waha.receive(event);return send(200,'OK');
+        if (commercialWaha?.handles(event)) await commercialWaha.receive(event);
+        else await waha.receive(event);
+        return send(200,'OK');
       }
       if (url.pathname !== '/webhook') return send(404,'Not found');
       if (req.method === 'GET') {
@@ -86,8 +89,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const waha=createWahaTransport({pool,config,client,diagnostics,testProfile,tz:env.TZ||'America/Sao_Paulo'});
   const sessionControl=createSessionControl({client,config,webhookUrl:env.WAHA_WEBHOOK_URL||undefined});
   const wahaMultiSessions=createWahaMultiSessionManager({pool,client,config,webhookUrl:env.WAHA_WEBHOOK_URL||undefined});
+  const commercialWaha=createWahaCommercialWebhook({pool,config});
   const admin=env.ADMIN_PASSWORD?createAdmin({pool,diagnostics,sessionControl,wahaMultiSessions,password:env.ADMIN_PASSWORD,appSecret:config.secret,enabled:config.enabled,testProfile}):undefined;
-  const server=createApp({waha,admin,databaseCheck:()=>pool.query('SELECT 1')});
+  const server=createApp({waha,commercialWaha,admin,databaseCheck:()=>pool.query('SELECT 1')});
   let ticking=false;const timer=setInterval(async()=>{if(ticking)return;ticking=true;try{await waha.tick();}catch{console.error(JSON.stringify({event:'waha_worker_error'}));}finally{ticking=false;}},1000);
   const cleanup=async()=>{try{await pool.query("DELETE FROM connect_diagnostics WHERE observed_at<now()-interval '7 days'");await pool.query("DELETE FROM connect_events WHERE finished_at<now()-interval '7 days'");await pool.query('DELETE FROM connect_sessions WHERE expires_at<=now()');}catch{console.error(JSON.stringify({event:'cleanup_failed'}));}};
   await cleanup();const cleanupTimer=setInterval(()=>void cleanup(),3600000);
