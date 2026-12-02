@@ -24,10 +24,16 @@ export function readWahaConfig(env){
 export function createWahaClient({base,key,session=SESSION,expected,recipients=[],fetchImpl=fetch}){
  async function request(path,body,method=body===undefined?'GET':'POST'){
   const r=await fetchImpl(base+path,{method,headers:{'X-Api-Key':key,Accept:'application/json',...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)}),redirect:'error',signal:AbortSignal.timeout(method==='GET'?8000:25000)});
-  const data=await r.json().catch(()=>null);if(!r.ok||data===null){const e=Error('WAHA request failed');e.httpStatus=r.status;throw e;}return data;
+  const data=await r.json().catch(()=>null);if(!r.ok||data===null){const e=Error('WAHA request failed');e.httpStatus=r.status;if(data&&typeof data==='object')e.responseData=data;throw e;}return data;
  }
  const list=()=>request('/api/sessions?all=true');
  const own=()=>request('/api/sessions/'+encodeURIComponent(session));
+ // Read-only service diagnostics; these endpoints never start, stop, pair or message a session.
+ const ping=()=>request('/ping');
+ const health=()=>request('/health');
+ const serverVersion=()=>request('/api/server/version');
+ const serverStatus=()=>request('/api/server/status');
+ const serverEnvironment=()=>request('/api/server/environment?all=false');
  async function checkIdentity(){const s=await own();return !!expected&&s.name===session&&s.status==='WORKING'&&userId(s.me?.id)===expected;}
  // A verified incoming address is used to answer in the same conversation.
  // In-memory only; no raw message, LID or mapping written to logs or the database.
@@ -81,7 +87,7 @@ export function createWahaClient({base,key,session=SESSION,expected,recipients=[
  const stopSession=name=>request(sessionPath(name)+'/stop',{});
  const logoutSession=name=>request(sessionPath(name)+'/logout',{});
  const getQR=name=>request('/api/'+encodeURIComponent(name)+'/auth/qr?format=image');
- return {list,own,checkIdentity,send,matchRecipient,remember,createSession,updateSession,startSession,stopSession,logoutSession,getQR};
+ return {list,own,ping,health,serverVersion,serverStatus,serverEnvironment,checkIdentity,send,matchRecipient,remember,createSession,updateSession,startSession,stopSession,logoutSession,getQR};
 }
 export function formatPayload(payload){
  if(payload?.type==='text'&&typeof payload.text?.body==='string')return payload.text.body;
@@ -111,11 +117,58 @@ export async function registerWahaTest(pool,session=SESSION){
 }
 export function createWahaDiagnostics({pool,client,config,log=console.log}){
  async function record(kind,id,errorCodes=[]){if(typeof id!=='string'||!id||id.length>1024)return;try{const hash=createHmac('sha256',config.secret).update(`waha:${kind}:${id}`).digest('hex');await pool.query(`INSERT INTO connect_diagnostics(event_key,kind,error_codes,scope) VALUES($1,$2,$3,'waha_test') ON CONFLICT DO NOTHING`,[hash,kind,errorCodes.filter(Number.isSafeInteger)]);}catch{log(JSON.stringify({event:'waha_diagnostics_write_failed'}));}}
+ const stateOf=e=>e?.httpStatus?'error':'unavailable';
+ async function readOnly(method){
+  if(typeof client[method]!=='function')return {state:'unsupported'};
+  try{return {state:'ok',data:await client[method]()};}
+  catch(e){return {state:stateOf(e),...(e?.httpStatus?{httpStatus:e.httpStatus}:{}),...(e?.responseData&&typeof e.responseData==='object'?{data:e.responseData}:{})};}
+ }
+ const safeText=(v,max=100)=>typeof v==='string'&&v.length<=max?v:null;
+ function runtimeEnvironment(raw){
+  const e=raw&&typeof raw==='object'?raw:{};
+  const bool=v=>v===true||v==='true'?true:v===false||v==='false'?false:null;
+  const backend=e.WHATSAPP_SESSIONS_POSTGRESQL_URL?'postgresql':e.WHATSAPP_SESSIONS_MONGODB_URL?'mongodb':'local';
+  return {
+   defaultEngine:safeText(e.WHATSAPP_DEFAULT_ENGINE,30),
+   nowebWaVersion:safeText(e.WAHA_NOWEB_WA_VERSION,40),
+   nowebWaVersionForce:bool(e.WAHA_NOWEB_WA_VERSION_FORCE),
+   localStoreBaseDir:safeText(e.WAHA_LOCAL_STORE_BASE_DIR,160)||'/app/.sessions',
+   sessionStorageBackend:backend
+  };
+ }
+ function healthSummary(result){
+  const body=result.data&&typeof result.data==='object'?result.data:{};
+  const indicators={...(body.info||{}),...(body.error||{}),...(body.details||{})};
+  const item=indicators['sessionsFiles.space'];
+  return {
+   state:result.state==='ok'?(body.status==='ok'?'ok':'error'):result.state,
+   ...(result.httpStatus?{httpStatus:result.httpStatus}:{}),
+   status:safeText(body.status,30),
+   sessionsStorage:item&&typeof item==='object'?{
+    state:safeText(item.status,20),
+    path:safeText(item.path,160),
+    freeBytes:Number.isFinite(item.free)?item.free:null,
+    thresholdBytes:Number.isFinite(item.threshold)?item.threshold:null
+   }:null
+  };
+ }
  async function report(){
   let api={connection:{state:'unavailable'},session:{state:'unknown'},identity:{state:'unknown'}};
   try{const list=await client.list();if(!Array.isArray(list))throw Error('unexpected response');api.connection={state:'ok'};const s=list.find(x=>x.name===config.session);api.session={state:s?.status==='WORKING'?'ok':s?'not_ready':'not_found',...(s&&['STARTING','SCAN_QR_CODE','WORKING','FAILED','STOPPED'].includes(s.status)?{detail:s.status}:{})};api.identity={state:!config.expected?'not_configured':s?.status!=='WORKING'?'unknown':userId(s.me?.id)===config.expected?'ok':'mismatch'};}catch(e){api.connection={state:e.httpStatus?'error':'unavailable',...(e.httpStatus?{errorCode:e.httpStatus}:{})};}
+  const [ping,version,status,health,environment]=await Promise.all([readOnly('ping'),readOnly('serverVersion'),readOnly('serverStatus'),readOnly('health'),readOnly('serverEnvironment')]);
+  const pingData=ping.data&&typeof ping.data==='object'?ping.data:{};
+  const serverData=version.data&&typeof version.data==='object'?version.data:{};
+  const statusData=status.data&&typeof status.data==='object'?status.data:{};
+  const envData=environment.data&&typeof environment.data==='object'?environment.data:{};
+  const runtime={
+   ping:{state:ping.state,message:safeText(pingData.message,40),...(ping.httpStatus?{httpStatus:ping.httpStatus}:{})},
+   server:{state:version.state,version:safeText(serverData.version,40),engine:safeText(serverData.engine,30),tier:safeText(serverData.tier,30),...(version.httpStatus?{httpStatus:version.httpStatus}:{})},
+   status:{state:status.state,startTimestamp:Number.isFinite(statusData.startTimestamp)?statusData.startTimestamp:null,uptimeMs:Number.isFinite(statusData.uptime)?statusData.uptime:null,...(status.httpStatus?{httpStatus:status.httpStatus}:{})},
+   health:healthSummary(health),
+   engineConfig:runtimeEnvironment(envData)
+  };
   const [history,queue,errors]=await Promise.all([pool.query("SELECT kind,count(*)::int AS count FROM connect_diagnostics WHERE scope='waha_test' AND observed_at>now()-interval '7 days' GROUP BY kind"),pool.query("SELECT status,count(*)::int AS count FROM connect_events WHERE number_id='waha_test' GROUP BY status"),pool.query("SELECT kind,error_codes,observed_at FROM connect_diagnostics WHERE scope='waha_test' AND kind IN ('failed','send_error') AND observed_at>now()-interval '7 days' ORDER BY observed_at DESC LIMIT 10")]);
-  return {provider:'waha',api,history:history.rows,queue:queue.rows,errors:errors.rows,authorizedRecipients:config.recipients.length};
+  return {provider:'waha',api,runtime,history:history.rows,queue:queue.rows,errors:errors.rows,authorizedRecipients:config.recipients.length};
  }
  return {record,report};
 }
