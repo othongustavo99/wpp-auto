@@ -23,6 +23,7 @@ test('migration 006 atualiza o fluxo para atendimento na mesma conversa sem reap
  assert.match(all,/forp_demais/);
  assert.match(all,/forp_joanopolis/);
  assert.match(all,/connection_enabled, automation_enabled, status/);
+ assert.match(all,/010_single_line_pilot|connect_waha_single_active_pilot/);
  assert.match(all,/false, false, 'NOT_CONFIGURED'/);
  assert.match(all,/Você continuará nesta mesma conversa/);
  assert.match(all,/UPDATE connect_branches SET destination_phone = NULL/);

@@ -89,10 +89,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const testProfile=env.FORP_TEST_PROFILE||'forp_02';
   const waha=createWahaTransport({pool,config,client,diagnostics,testProfile,tz:env.TZ||'America/Sao_Paulo'});
   const sessionControl=createSessionControl({client,config,webhookUrl:env.WAHA_WEBHOOK_URL||undefined});
-  const wahaMultiSessions=createWahaMultiSessionManager({pool,client,config,webhookUrl:env.WAHA_WEBHOOK_URL||undefined});
+  const commercialPilotMasterEnabled=env.FORP_WAHA_AUTOMATION_ENABLED==='true';
+  const wahaMultiSessions=createWahaMultiSessionManager({pool,client,config,webhookUrl:env.WAHA_WEBHOOK_URL||undefined,commercialAutomationEnabled:commercialPilotMasterEnabled});
   const commercialAutomation=createWahaCommercialAutomation({
     pool, client, secret:config.secret,
-    globalEnabled:env.FORP_WAHA_AUTOMATION_ENABLED==='true',
+    globalEnabled:commercialPilotMasterEnabled,
     tz:env.TZ||'America/Sao_Paulo'
   });
   const commercialWaha=createWahaCommercialWebhook({pool,config,automation:commercialAutomation});

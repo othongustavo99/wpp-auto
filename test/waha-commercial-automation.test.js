@@ -21,7 +21,7 @@ function incoming(id,from='5511999990000@c.us',body='oi',extra={}){return {id,fr
 test('criptografa destinatário da fila e detecta envelope adulterado',()=>{
  const encrypted=encryptWahaRecipient('5511999990000@c.us',secret);
  assert.notEqual(encrypted,'5511999990000@c.us');assert.equal(decryptWahaRecipient(encrypted,secret),'5511999990000@c.us');
- assert.throws(()=>decryptWahaRecipient(encrypted.slice(0,-1)+'A',secret));
+ const parts=encrypted.split(':');const corrupted=(parts[4][0]==='A'?'B':'A')+parts[4].slice(1);assert.throws(()=>decryptWahaRecipient([...parts.slice(0,4),corrupted].join(':'),secret));
  assert.throws(()=>encryptWahaRecipient('123@g.us',secret));
 });
 
