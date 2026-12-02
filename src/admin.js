@@ -10,7 +10,7 @@ async function readJson(req){
  let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>32768)throw Object.assign(Error('Corpo muito grande'),{status:413});chunks.push(chunk);}
  try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw Object.assign(Error('JSON inválido'),{status:400});}
 }
-export function createAdmin({pool,diagnostics,commercial,sessionControl,password,appSecret,enabled=false,testProfile='forp_02',now=Date.now,log=console.log}){
+export function createAdmin({pool,diagnostics,commercial,sessionControl,wahaMultiSessions,password,appSecret,enabled=false,testProfile='forp_02',now=Date.now,log=console.log}){
  if(typeof password!=='string'||password.length<24||password.length>256||!appSecret)throw Error('ADMIN_PASSWORD deve ter 24 a 256 caracteres');
  const key=createHmac('sha256',appSecret).update('admin-v1:'+password).digest();
  const sign=s=>createHmac('sha256',key).update(s).digest('hex');
@@ -37,6 +37,19 @@ export function createAdmin({pool,diagnostics,commercial,sessionControl,password
    if(!['status','start','stop','reset','qr'].includes(action))return send(404,{error:'Não encontrado'});
    if(req.method!==(['status','qr'].includes(action)?'GET':'POST'))return send(405,{error:'Método inválido'});
    try{return send(200,await sessionControl[action]());}catch(e){if(e.status)return send(e.status,{error:e.message});return send(502,{error:'Falha na API WAHA'+(Number.isInteger(e.httpStatus)?' (HTTP '+e.httpStatus+')':'')+'. Confira os logs privados.'});}
+  }
+  if(path==='/admin/api/waha-numbers'&&req.method==='GET'){
+   if(!wahaMultiSessions)return send(503,{error:'Gerenciador de sessões indisponível'});
+   try{return send(200,{lines:await wahaMultiSessions.list()});}catch(e){return send(502,{error:'Não foi possível consultar as sessões WAHA. Confira a saúde do serviço.'});}
+  }
+  const wahaNumberMatch=/^\/admin\/api\/waha-numbers\/(forp_01|forp_02|forp_03)\/(status|connect|disconnect|reconnect|qr)$/.exec(path);
+  if(wahaNumberMatch){
+   if(!wahaMultiSessions)return send(503,{error:'Gerenciador de sessões indisponível'});
+   const [,numberId,action]=wahaNumberMatch;
+   if(!['status','connect','disconnect','reconnect','qr'].includes(action))return send(404,{error:'Não encontrado'});
+   if(req.method!==(['status','qr'].includes(action)?'GET':'POST'))return send(405,{error:'Método inválido'});
+   try{return send(200,await wahaMultiSessions[action](numberId));}
+   catch(e){if(e.status)return send(e.status,{error:e.message});return send(502,{error:'Falha ao operar a sessão WAHA. Confira os logs privados.'});}
   }
   if(path==='/admin/api/diagnostics'&&req.method==='GET'){
    if(!diagnostics)return send(503,{error:'Diagnóstico indisponível'});

@@ -3,6 +3,7 @@ import { createHmac, timingSafeEqual, createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {readWahaConfig,createWahaClient,createWahaDiagnostics,createWahaTransport,registerWahaTest,checkSignature} from './waha.js';
 import {createSessionControl} from './waha-sessions.js';
+import {createWahaMultiSessionManager} from './waha-multi-sessions.js';
 import { migrate } from './persistence.js';
 import {createAdmin} from './admin.js';
 
@@ -84,7 +85,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const testProfile=env.FORP_TEST_PROFILE||'forp_02';
   const waha=createWahaTransport({pool,config,client,diagnostics,testProfile,tz:env.TZ||'America/Sao_Paulo'});
   const sessionControl=createSessionControl({client,config,webhookUrl:env.WAHA_WEBHOOK_URL||undefined});
-  const admin=env.ADMIN_PASSWORD?createAdmin({pool,diagnostics,sessionControl,password:env.ADMIN_PASSWORD,appSecret:config.secret,enabled:config.enabled,testProfile}):undefined;
+  const wahaMultiSessions=createWahaMultiSessionManager({pool,client,config,webhookUrl:env.WAHA_WEBHOOK_URL||undefined});
+  const admin=env.ADMIN_PASSWORD?createAdmin({pool,diagnostics,sessionControl,wahaMultiSessions,password:env.ADMIN_PASSWORD,appSecret:config.secret,enabled:config.enabled,testProfile}):undefined;
   const server=createApp({waha,admin,databaseCheck:()=>pool.query('SELECT 1')});
   let ticking=false;const timer=setInterval(async()=>{if(ticking)return;ticking=true;try{await waha.tick();}catch{console.error(JSON.stringify({event:'waha_worker_error'}));}finally{ticking=false;}},1000);
   const cleanup=async()=>{try{await pool.query("DELETE FROM connect_diagnostics WHERE observed_at<now()-interval '7 days'");await pool.query("DELETE FROM connect_events WHERE finished_at<now()-interval '7 days'");await pool.query('DELETE FROM connect_sessions WHERE expires_at<=now()');}catch{console.error(JSON.stringify({event:'cleanup_failed'}));}};

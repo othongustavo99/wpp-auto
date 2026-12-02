@@ -1,0 +1,229 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createWahaMultiSessionManager} from '../src/waha-multi-sessions.js';
+import {forpWahaSessionDefinitions} from '../src/waha-registry.js';
+import {createAdmin} from '../src/admin.js';
+import {createApp} from '../src/server.js';
+
+const hookSecret = 'h'.repeat(64);
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9V8AAAAASUVORK5CYII=';
+const branchIds = [['braganca'], ['cambui', 'monte_verde', 'camanducaia'], ['joanopolis']];
+
+function fixture(override = {}) {
+  const rows = forpWahaSessionDefinitions.map((definition, index) => ({
+    number_id: definition.numberId,
+    session_name: definition.sessionName,
+    expected_number: definition.expectedNumber,
+    profile_id: definition.profileId,
+    connection_enabled: false,
+    automation_enabled: false,
+    status: 'NOT_CONFIGURED',
+    last_status_at: null,
+    last_error_code: null,
+    label: ['Bragança Paulista', 'Demais localidades', 'Joanópolis'][index],
+    display_number: definition.expectedNumber,
+    is_test: false,
+    company_id: 'forp',
+    company_name: 'FORP Segurança & Saúde do Trabalho',
+    branch_ids: branchIds[index]
+  }));
+  const sessions = new Map();
+  const calls = [];
+  const pool = {
+    query: async (sql, params = []) => {
+      if (sql.includes('WHERE ws.number_id=$1')) return {rows: rows.filter(row => row.number_id === params[0])};
+      if (sql.includes('SELECT ws.number_id')) return {rows};
+      if (sql.includes('UPDATE connect_waha_sessions')) {
+        const row = rows.find(item => item.number_id === params[0]);
+        if (!row) return {rowCount: 0};
+        row.connection_enabled = params[1];
+        // The manager query writes automation_enabled=false as a SQL literal.
+        row.automation_enabled = false;
+        row.status = params[2];
+        row.last_error_code = params[3];
+        row.last_status_at = new Date().toISOString();
+        return {rowCount: 1};
+      }
+      throw Error('SQL inesperado: ' + sql);
+    }
+  };
+  const client = {
+    list: async () => [...sessions.values()].map(value => structuredClone(value)),
+    createSession: async body => {
+      calls.push(['create', body]);
+      sessions.set(body.name, {name: body.name, status: 'SCAN_QR_CODE', config: structuredClone(body.config), me: null});
+    },
+    updateSession: async (name, body) => {
+      calls.push(['update', name, body]);
+      const session = sessions.get(name);
+      session.config = structuredClone(body.config);
+    },
+    startSession: async name => {
+      calls.push(['start', name]);
+      const session = sessions.get(name);
+      session.status = session.me ? 'WORKING' : 'SCAN_QR_CODE';
+    },
+    stopSession: async name => {
+      calls.push(['stop', name]);
+      sessions.get(name).status = 'STOPPED';
+    },
+    getQR: async name => { calls.push(['qr', name]); return {mimetype: 'image/png', data: png}; }
+  };
+  const config = {enabled: false, hookSecret, ...override};
+  const manager = createWahaMultiSessionManager({pool, client, config});
+  return {manager, pool, client, config, rows, sessions, calls};
+}
+
+test('lista as três linhas sem revelar telefone integral e sem criar sessões automaticamente', async () => {
+  const f = fixture();
+  const result = await f.manager.list();
+  assert.equal(result.length, 3);
+  assert.deepEqual(result.map(line => line.sessionName), ['forp_braganca', 'forp_demais', 'forp_joanopolis']);
+  assert.ok(result.every(line => line.status === 'NOT_CONFIGURED' && !line.connectionEnabled && !line.automationEnabled));
+  assert.ok(result.every(line => line.displayNumber.startsWith('••••')));
+  assert.ok(!JSON.stringify(result).includes('5511914622444'));
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.sessions.size, 0);
+});
+
+test('conectar cria apenas a sessão escolhida, configura webhook HMAC e mantém automação desligada', async () => {
+  const f = fixture();
+  const result = await f.manager.connect('forp_01');
+  assert.equal(f.calls.filter(call => call[0] === 'create').length, 1);
+  assert.equal(f.calls[0][1].name, 'forp_braganca');
+  assert.deepEqual(f.calls[0][1].config.webhooks[0].events, ['message', 'session.status']);
+  assert.equal(f.calls[0][1].config.webhooks[0].hmac.key, hookSecret);
+  assert.equal(f.calls[0][1].config.metadata['connect.owner'], '40hz-connect-forp');
+  assert.equal(result.numberId, 'forp_01');
+  assert.equal(result.status, 'SCAN_QR_CODE');
+  assert.equal(result.canQr, true);
+  assert.equal(result.automationEnabled, false);
+  assert.equal(f.rows[0].connection_enabled, true);
+  assert.equal(f.rows[0].automation_enabled, false);
+  assert.ok(!JSON.stringify(result).includes(hookSecret));
+  assert.equal(f.sessions.size, 1);
+});
+
+test('QR só é entregue para sessão própria em SCAN_QR_CODE e PNG válido', async () => {
+  const f = fixture();
+  await f.manager.connect('forp_02');
+  const image = await f.manager.qr('forp_02');
+  assert.deepEqual(image, {mimetype: 'image/png', data: png});
+  f.sessions.get('forp_demais').status = 'WORKING';
+  f.sessions.get('forp_demais').me = {id: '5535988850459@c.us'};
+  await assert.rejects(f.manager.qr('forp_02'), {status: 409});
+});
+
+test('confirma identidade exata e pausa sem apagar autenticação', async () => {
+  const f = fixture();
+  await f.manager.connect('forp_03');
+  const session = f.sessions.get('forp_joanopolis');
+  session.status = 'WORKING';
+  session.me = {id: '5511999903346@c.us'};
+  const working = await f.manager.status('forp_03');
+  assert.equal(working.status, 'WORKING');
+  assert.equal(working.identity, 'ok');
+  assert.equal(working.connectedNumber, '••••3346');
+  const stopped = await f.manager.disconnect('forp_03');
+  assert.equal(stopped.status, 'STOPPED');
+  assert.equal(stopped.connectionEnabled, false);
+  assert.equal(session.me.id, '5511999903346@c.us');
+  assert.ok(f.calls.some(call => call[0] === 'stop' && call[1] === 'forp_joanopolis'));
+  assert.ok(!f.calls.some(call => call[0] === 'logout'));
+});
+
+test('reconexão preserva credenciais e não faz logout', async () => {
+  const f = fixture();
+  await f.manager.connect('forp_02');
+  const session = f.sessions.get('forp_demais');
+  session.status = 'WORKING';
+  session.me = {id: '5535988850459@c.us'};
+  const result = await f.manager.reconnect('forp_02');
+  assert.equal(result.status, 'WORKING');
+  assert.equal(result.identity, 'ok');
+  assert.ok(f.calls.some(call => call[0] === 'stop'));
+  assert.ok(f.calls.some(call => call[0] === 'update'));
+  assert.ok(f.calls.some(call => call[0] === 'start'));
+  assert.ok(!f.calls.some(call => call[0] === 'logout'));
+});
+
+test('não reinicia sessão que ainda está iniciando ou aguardando QR', async () => {
+  const f = fixture();
+  await f.manager.connect('forp_01');
+  const before = f.calls.length;
+  await assert.rejects(f.manager.reconnect('forp_01'), {status: 409});
+  assert.equal(f.calls.length, before);
+  assert.equal(f.sessions.get('forp_braganca').status, 'SCAN_QR_CODE');
+});
+
+test('recusa sessão WAHA existente de terceiro e não a altera', async () => {
+  const f = fixture();
+  f.sessions.set('forp_braganca', {name: 'forp_braganca', status: 'WORKING', me: {id: '5511914622444@c.us'}, config: {metadata: {}}});
+  await assert.rejects(f.manager.connect('forp_01'), {status: 409});
+  assert.equal(f.calls.length, 0);
+  const result = await f.manager.list();
+  assert.equal(result[0].status, 'FAILED');
+  assert.equal(result[0].lastErrorCode, 'session_conflict');
+  assert.equal(f.sessions.get('forp_braganca').status, 'WORKING');
+});
+
+test('identidade divergente é pausada e impede reconexão', async () => {
+  const f = fixture();
+  await f.manager.connect('forp_01');
+  const session = f.sessions.get('forp_braganca');
+  session.status = 'WORKING';
+  session.me = {id: '5511999999999@c.us'};
+  const result = await f.manager.list();
+  assert.equal(result[0].identity, 'mismatch');
+  assert.equal(result[0].status, 'FAILED');
+  assert.equal(session.status, 'STOPPED');
+  await assert.rejects(f.manager.reconnect('forp_01'), {status: 409});
+  assert.equal(session.status, 'STOPPED');
+  assert.equal(f.rows[0].connection_enabled, false);
+  assert.equal(f.rows[0].last_error_code, 'identity_mismatch');
+});
+
+test('automação global ou por linha impede conexão e reconexão', async () => {
+  const active = fixture({enabled: true});
+  await assert.rejects(active.manager.connect('forp_01'), {status: 409});
+  assert.equal(active.calls.length, 0);
+  const f = fixture();
+  f.rows[0].automation_enabled = true;
+  await assert.rejects(f.manager.connect('forp_01'), {status: 409});
+  assert.equal(f.calls.length, 0);
+});
+
+test('rotas multi-sessão exigem login e CSRF nas operações de alteração', async () => {
+  const password = 'test-password-24-characters';
+  const calls = [];
+  const manager = {
+    list: async () => [{numberId: 'forp_01', status: 'NOT_CONFIGURED'}],
+    connect: async id => { calls.push(['connect', id]); return {numberId: id, status: 'SCAN_QR_CODE'}; },
+    disconnect: async id => ({numberId: id, status: 'STOPPED'}),
+    reconnect: async id => ({numberId: id, status: 'STARTING'}),
+    qr: async id => ({mimetype: 'image/png', data: png})
+  };
+  const admin = createAdmin({pool: {}, password, appSecret: 'secret', wahaMultiSessions: manager});
+  const server = createApp({waha: {}, admin, log: () => {}});
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}/admin/api/`;
+  try {
+    assert.equal((await fetch(base + 'waha-numbers')).status, 401);
+    const login = await fetch(base + 'login', {method: 'POST', headers: {'X-Connect-Admin': '1', 'Content-Type': 'application/json'}, body: JSON.stringify({password})});
+    const cookie = login.headers.get('set-cookie').split(';')[0];
+    const list = await fetch(base + 'waha-numbers', {headers: {cookie}});
+    assert.equal(list.status, 200);
+    assert.equal((await list.json()).lines[0].numberId, 'forp_01');
+    assert.equal((await fetch(base + 'waha-numbers/forp_01/connect', {method: 'POST', headers: {cookie}})).status, 403);
+    const connect = await fetch(base + 'waha-numbers/forp_01/connect', {method: 'POST', headers: {cookie, 'X-Connect-Admin': '1'}});
+    assert.equal(connect.status, 200);
+    assert.deepEqual(calls, [['connect', 'forp_01']]);
+    const qr = await fetch(base + 'waha-numbers/forp_01/qr', {headers: {cookie}});
+    assert.equal(qr.status, 200);
+    assert.equal(qr.headers.get('cache-control'), 'no-store');
+    assert.equal((await qr.json()).data, png);
+    assert.equal((await fetch(base + 'waha-numbers/forp_99/connect', {method: 'POST', headers: {cookie, 'X-Connect-Admin': '1'}})).status, 404);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
