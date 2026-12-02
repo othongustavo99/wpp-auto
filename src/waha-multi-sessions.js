@@ -42,7 +42,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
 
   const sessionConfig = numberId => ({
     metadata: {'connect.owner': owner, 'connect.number_id': numberId},
-    webhooks: [{url: callback, events: ['message', 'session.status'], hmac: {key: config.hookSecret}}],
+    webhooks: [{url: callback, events: ['message.any', 'session.status'], hmac: {key: config.hookSecret}}],
     ignore: {status: true, groups: true, broadcast: true, channels: true}
   });
 
@@ -63,7 +63,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     const result = await pool.query(`
       UPDATE connect_waha_sessions
       SET connection_enabled=$2,
-          automation_enabled=false,
+          automation_enabled=CASE WHEN $2=false OR $3 IN ('STOPPED','FAILED','NOT_CONFIGURED') THEN false ELSE automation_enabled END,
           status=$3,
           last_status_at=now(),
           last_error_code=$4,

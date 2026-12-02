@@ -22,7 +22,7 @@ export async function migrate(pool){
   try{await c.query('BEGIN');await c.query('SELECT pg_advisory_xact_lock(40400301)');
     await c.query(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/002_profiles.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/003_diagnostics.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/004_production.sql',import.meta.url),'utf8'));
     // Migration 005 was deprecated: no separate WhatsApp destination is used.
-    await c.query(await readFile(new URL('../migrations/006_in_chat_unit_selection.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/007_conversation_controls.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/008_multi_number_foundation.sql',import.meta.url),'utf8'));await c.query('COMMIT');
+    await c.query(await readFile(new URL('../migrations/006_in_chat_unit_selection.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/007_conversation_controls.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/008_multi_number_foundation.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/009_waha_conversation_engine.sql',import.meta.url),'utf8'));await c.query('COMMIT');
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
 }
 export async function registerTest(pool,{phoneId,wabaId}){

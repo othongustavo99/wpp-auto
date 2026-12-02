@@ -62,3 +62,11 @@ test('ordem de atendimento documentada não contém destinos externos',()=>{
  assert.deepEqual(branchOrder,['cambui','monte_verde','camanducaia','braganca','joanopolis']);
  const p=profile('forp_02');for(const b of p.branches){const x=decideProfile(text('menu'),null,p,true);const y=decideProfile(text(String(p.branches.indexOf(b)+1)),'menu',p,true);assert.match(y.payload.text.body,new RegExp(b.name));assert.doesNotMatch(y.payload.text.body,/https?:\/\/|wa\.me/);}
 });
+
+test('reconhece unidades dentro de frases naturais e rejeita frases ambíguas',()=>{
+ const p=profile('forp_02');
+ for(const [phrase,branch] of [['quero Cambuí','cambui'],['atendimento em Monte Verde','monte_verde'],['preciso falar com Camanducaia, por favor','camanducaia'],['quero a unidade monteverde','monte_verde']]){
+  const plan=decideProfile(text(phrase),'menu',p,true);assert.equal(plan.branch,branch);assert.equal(plan.next,'handoff');
+ }
+ assert.equal(decideProfile(text('Cambuí ou Monte Verde'),'menu',p,true).next,'reminded');
+});

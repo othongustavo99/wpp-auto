@@ -47,7 +47,7 @@ function fixture({connectionEnabled = true, automationEnabled = false, status = 
       const [numberId, disable, nextStatus] = args;
       updates.push({ kind: 'status', numberId, disable, status: nextStatus });
       const row = rows.get(numberId);
-      if (row) Object.assign(row, { connection_enabled: disable ? false : row.connection_enabled, automation_enabled: false, status: nextStatus });
+      if (row) Object.assign(row, { connection_enabled: disable ? false : row.connection_enabled, automation_enabled: disable ? false : row.automation_enabled, status: nextStatus });
       return { rowCount: 1 };
     }
     throw new Error(`Unexpected SQL in test: ${sql.slice(0, 80)}`);
@@ -117,7 +117,7 @@ test('classifica primeira mensagem com mídia sem baixar nem guardar o arquivo',
   assert.equal(JSON.stringify(f.logs).includes('private/file'), false);
 });
 
-test('ignora grupo, mensagem própria, conexão desativada e automação ligada nesta fase', async () => {
+test('ignora grupos e conexão desativada; automação comercial aguarda worker explícito', async () => {
   const group = fixture();
   assert.equal(await group.receiver.receive(group.eventFor('forp_01', { payload: { id: 'x', from: '123@g.us', fromMe: false } })), false);
   assert.equal(await group.receiver.receive(group.eventFor('forp_01', { payload: { id: 'y', from: '5511999990000@c.us', fromMe: true } })), false);
@@ -128,9 +128,8 @@ test('ignora grupo, mensagem própria, conexão desativada e automação ligada 
   assert.equal(disabled.diagnostics.length, 0);
 
   const enabled = fixture({ automationEnabled: true });
-  assert.equal(await enabled.receiver.receive(enabled.eventFor('forp_01')), false);
-  assert.equal(enabled.diagnostics.length, 0);
-  assert.ok(enabled.logs.some(row => row.reason === 'commercial_engine_not_enabled_in_this_phase'));
+  assert.equal(await enabled.receiver.receive(enabled.eventFor('forp_01')), true);
+  assert.equal(enabled.diagnostics.length, 1);
 });
 
 test('session.status atualiza status, nunca habilita automação e bloqueia identidade divergente', async () => {
@@ -178,4 +177,60 @@ test('webhook HTTP direciona sessão comercial ao router comercial e mantém con
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
+});
+
+
+test('evento comercial encaminha entrada para a fila somente pelo worker injetado e detecta takeover humano', async () => {
+  const calls=[];
+  const automation={
+    enqueue:async(numberId,payload)=>{calls.push(['enqueue',numberId,payload.id]);return true;},
+    handleOwnMessage:async(numberId,payload)=>{calls.push(['human',numberId,payload.id]);return true;},
+  };
+  const f=fixture({automationEnabled:true});
+  const receiver=createWahaCommercialWebhook({
+    pool:f.receiverPool ?? makePoolForReceiver(f),config:{secret},automation,log:raw=>f.logs.push(JSON.parse(raw))
+  });
+  const inbound=f.eventFor('forp_02');
+  assert.equal(await receiver.receive(inbound),true);
+  assert.deepEqual(calls[0],['enqueue','forp_02',inbound.payload.id]);
+  const human=f.eventFor('forp_02',{event:'message.any',payload:{id:'human-msg-01',from:'5535988850459@c.us',to:'5511999990000@c.us',fromMe:true}});
+  assert.equal(await receiver.receive(human),true);
+  assert.deepEqual(calls[1],['human','forp_02','human-msg-01']);
+});
+
+function makePoolForReceiver(f) {
+  // Reuses the fixture's in-memory registry and diagnostics by forwarding its private query behavior.
+  const rows=f.rows;
+  return {query:async(sql,args=[])=>{
+    if(sql.includes('FROM connect_waha_sessions ws')){const row=rows.get(args[0]);return {rows:row?[row]:[]};}
+    if(sql.includes('INSERT INTO connect_diagnostics'))return {rowCount:1};
+    if(sql.includes('UPDATE connect_waha_sessions'))return {rowCount:1};
+    throw new Error('Unexpected SQL in receiver injection test');
+  }};
+}
+
+test('session.status WORKING preserva ativação já configurada; STOPPED desativa a linha',async()=>{
+  const f=fixture({automationEnabled:true});
+  const def=forpWahaSessionDefinitions.find(item=>item.numberId==='forp_01');
+  const working={event:'session.status',session:def.sessionName,metadata:{'connect.owner':owner,'connect.number_id':def.numberId},me:{id:`${def.expectedNumber}@c.us`},payload:{status:'WORKING'}};
+  assert.equal(await f.receiver.receive(working),true);
+  assert.equal(f.rows.get('forp_01').automation_enabled,true);
+  const stopped={...working,payload:{status:'STOPPED'}};
+  assert.equal(await f.receiver.receive(stopped),true);
+  assert.equal(f.rows.get('forp_01').automation_enabled,false);
+});
+
+test('WAHA message.any também aceita entrada direta e mensagens fromMe para takeover',async()=>{
+ const calls=[];
+ const automation={
+  enqueue:async(numberId,payload)=>{calls.push(['enqueue',numberId,payload.id]);return true;},
+  handleOwnMessage:async(numberId,payload)=>{calls.push(['human',numberId,payload.id]);return true;},
+ };
+ const f=fixture({automationEnabled:true});
+ const receiver=createWahaCommercialWebhook({pool:makePoolForReceiver(f),config:{secret},automation,log:()=>{}});
+ const incoming=f.eventFor('forp_01',{event:'message.any'});
+ assert.equal(await receiver.receive(incoming),true);
+ const human=f.eventFor('forp_01',{event:'message.any',payload:{id:'manual-message-any',from:'5511914622444@c.us',to:'5511999990000@c.us',fromMe:true}});
+ assert.equal(await receiver.receive(human),true);
+ assert.deepEqual(calls,[['enqueue','forp_01',incoming.payload.id],['human','forp_01','manual-message-any']]);
 });

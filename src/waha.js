@@ -80,6 +80,24 @@ export function createWahaClient({base,key,session=SESSION,expected,recipients=[
   const id=[data?.id,data?.id?._serialized,data?.key?.id,data?._data?.key?.id].find(v=>typeof v==='string'&&v.length>0&&v.length<=1024);
   if(!id)throw Object.assign(Error('WAHA message id unavailable'),{safeReason:'missing_message_id'});return id;
  }
+ // Commercial sender: the target JID comes only from a signed incoming WAHA
+ // webhook and is constrained to a direct chat. Identity is checked again
+ // immediately before each send; no arbitrary session or phone is accepted.
+ async function sendToSession(sessionName,chatId,expectedNumber,payload){
+  if(typeof sessionName!=='string'||!/^[a-z0-9_]{3,64}$/.test(sessionName)||
+     typeof expectedNumber!=='string'||!digits(expectedNumber)||
+     typeof chatId!=='string'||!/^\d{8,20}@(c\.us|lid)$/.test(chatId)||userId(chatId)===expectedNumber){
+   throw Error('WAHA commercial destination invalid');
+  }
+  const connected=await request('/api/sessions/'+encodeURIComponent(sessionName));
+  if(connected?.name!==sessionName||connected?.status!=='WORKING'||userId(connected?.me?.id)!==expectedNumber){
+   throw Object.assign(Error('WAHA commercial identity not confirmed'),{safeReason:'identity_not_confirmed'});
+  }
+  const data=await request('/api/sendText',{session:sessionName,chatId,text:formatPayload(payload),linkPreview:false});
+  const id=[data?.id,data?.id?._serialized,data?.key?.id,data?._data?.key?.id].find(v=>typeof v==='string'&&v.length>0&&v.length<=1024);
+  if(!id)throw Object.assign(Error('WAHA message id unavailable'),{safeReason:'missing_message_id'});
+  return id;
+ }
  const sessionPath=name=>'/api/sessions/'+encodeURIComponent(name);
  const createSession=body=>request('/api/sessions',body);
  const updateSession=(name,body)=>request(sessionPath(name),body,'PUT');
@@ -87,7 +105,7 @@ export function createWahaClient({base,key,session=SESSION,expected,recipients=[
  const stopSession=name=>request(sessionPath(name)+'/stop',{});
  const logoutSession=name=>request(sessionPath(name)+'/logout',{});
  const getQR=name=>request('/api/'+encodeURIComponent(name)+'/auth/qr?format=image');
- return {list,own,ping,health,serverVersion,serverStatus,serverEnvironment,checkIdentity,send,matchRecipient,remember,createSession,updateSession,startSession,stopSession,logoutSession,getQR};
+ return {list,own,ping,health,serverVersion,serverStatus,serverEnvironment,checkIdentity,send,sendToSession,matchRecipient,remember,createSession,updateSession,startSession,stopSession,logoutSession,getQR};
 }
 export function formatPayload(payload){
  if(payload?.type==='text'&&typeof payload.text?.body==='string')return payload.text.body;

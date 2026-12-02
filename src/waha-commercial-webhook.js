@@ -30,10 +30,10 @@ const safeMessageType = payload => {
 
 /**
  * Session-aware WAHA webhook receiver for the three commercial FORP lines.
- * This phase is deliberately observability-only: it never queues or sends
- * commercial messages. The test session remains handled by createWahaTransport.
+ * Commercial events are queued only when both the global and per-line gates
+ * are enabled. The test session remains handled by createWahaTransport.
  */
-export function createWahaCommercialWebhook({ pool, config, log = console.log }) {
+export function createWahaCommercialWebhook({ pool, config, automation, log = console.log }) {
   if (!pool || typeof pool.query !== 'function') throw new TypeError('PostgreSQL pool inválido');
   if (!config?.secret || config.secret.length < 32) throw new Error('CONNECT_SECRET inválido');
 
@@ -75,8 +75,7 @@ export function createWahaCommercialWebhook({ pool, config, log = console.log })
         event: 'waha_commercial_message_received',
         line: numberId,
         messageType,
-        hasMedia,
-        automationEnabled: false
+        hasMedia
       }));
     }
     return result.rowCount > 0;
@@ -93,7 +92,7 @@ export function createWahaCommercialWebhook({ pool, config, log = console.log })
     await pool.query(`
       UPDATE connect_waha_sessions
       SET connection_enabled=CASE WHEN $2 THEN false ELSE connection_enabled END,
-          automation_enabled=false,
+          automation_enabled=CASE WHEN $2 THEN false ELSE automation_enabled END,
           status=$3,
           last_status_at=now(),
           last_error_code=$4,
@@ -132,7 +131,7 @@ export function createWahaCommercialWebhook({ pool, config, log = console.log })
       return updateSessionStatus(definition.numberId, nextStatus, identityOk);
     }
 
-    if (event.event !== 'message') {
+    if (!['message', 'message.any'].includes(event.event)) {
       log(JSON.stringify({ event: 'waha_commercial_event_ignored', line: definition.numberId, reason: 'unsupported_event' }));
       return false;
     }
@@ -145,14 +144,14 @@ export function createWahaCommercialWebhook({ pool, config, log = console.log })
       log(JSON.stringify({ event: 'waha_commercial_message_ignored', line: definition.numberId, reason: 'connection_disabled' }));
       return false;
     }
-    if (session.automationEnabled) {
-      // This release intentionally does not implement the commercial sender.
-      // Refuse closed-loop behavior until the next engine phase is approved.
-      log(JSON.stringify({ event: 'waha_commercial_message_ignored', line: definition.numberId, reason: 'commercial_engine_not_enabled_in_this_phase' }));
+    const payload = event?.payload;
+    if (payload?.fromMe === true) {
+      if (automation && isDirectChat(payload?.to || payload?.from) && safeEventId(payload?.id)) {
+        return automation.handleOwnMessage(definition.numberId, payload);
+      }
+      log(JSON.stringify({ event: 'waha_commercial_message_ignored', line: definition.numberId, reason: 'own_message_not_direct_or_invalid' }));
       return false;
     }
-
-    const payload = event?.payload;
     if (payload?.fromMe !== false || !isDirectChat(payload?.from) || !safeEventId(payload?.id)) {
       log(JSON.stringify({ event: 'waha_commercial_message_ignored', line: definition.numberId, reason: 'not_an_incoming_direct_message' }));
       return false;
@@ -163,7 +162,12 @@ export function createWahaCommercialWebhook({ pool, config, log = console.log })
     }
 
     const messageType = safeMessageType(payload);
-    return recordIncoming(definition.numberId, payload.id, messageType, payload.hasMedia === true);
+    const recorded = await recordIncoming(definition.numberId, payload.id, messageType, payload.hasMedia === true);
+    if (automation) {
+      const queued = await automation.enqueue(definition.numberId, payload);
+      return queued || recorded;
+    }
+    return recorded;
   }
 
   return { handles, receive };

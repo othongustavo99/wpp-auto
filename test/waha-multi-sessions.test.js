@@ -91,7 +91,7 @@ test('conectar cria apenas a sessão escolhida, configura webhook HMAC e mantém
   const result = await f.manager.connect('forp_01');
   assert.equal(f.calls.filter(call => call[0] === 'create').length, 1);
   assert.equal(f.calls[0][1].name, 'forp_braganca');
-  assert.deepEqual(f.calls[0][1].config.webhooks[0].events, ['message', 'session.status']);
+  assert.deepEqual(f.calls[0][1].config.webhooks[0].events, ['message.any', 'session.status']);
   assert.equal(f.calls[0][1].config.webhooks[0].hmac.key, hookSecret);
   assert.equal(f.calls[0][1].config.metadata['connect.owner'], '40hz-connect-forp');
   assert.equal(result.numberId, 'forp_01');

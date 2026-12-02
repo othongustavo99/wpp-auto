@@ -20,6 +20,29 @@ export const defaults=Object.freeze({days:['Mon','Tue','Wed','Thu','Fri'],start:
 const dayNames={Mon:'segunda',Tue:'terça',Wed:'quarta',Thu:'quinta',Fri:'sexta',Sat:'sábado',Sun:'domingo'};
 const timeValid=s=>typeof s==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s);
 const normalize=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase();
+const compactWords=s=>` ${normalize(s).replace(/[^a-z0-9]+/g,' ').trim()} `;
+
+/**
+ * Resolves a branch mentioned in a natural-language reply. It accepts a branch
+ * name inside a short phrase ("quero Cambuí", "atendimento em Monte Verde")
+ * but fails closed when the text mentions more than one allowed branch.
+ */
+export function resolveProfileBranchText(value, allowedBranches) {
+ const source=compactWords(value);
+ if(!source.trim()||!Array.isArray(allowedBranches))return null;
+ const aliases={
+  cambui:['cambui'],
+  monte_verde:['monte verde','monteverde'],
+  camanducaia:['camanducaia'],
+  braganca:['braganca','braganca paulista'],
+  joanopolis:['joanopolis'],
+ };
+ const matches=allowedBranches.filter(branch=>{
+  const names=[branch.name,...(aliases[branch.id]??[])].map(compactWords);
+  return names.some(name=>name.trim()&&source.includes(name));
+ });
+ return matches.length===1?matches[0]:null;
+}
 export function validateSettings(raw={}){
  if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('Invalid profile settings');
  if(Object.keys(raw).some(k=>!Object.hasOwn(defaults,k))||('messages' in raw&&(!raw.messages||typeof raw.messages!=='object'||Array.isArray(raw.messages))))throw Error('Invalid profile fields');
@@ -72,7 +95,8 @@ export function decideProfile(msg,state,profile,open){
  // MENU deliberately restarts the selection flow, including after human handoff.
  if(typed==='menu'||!session.state)return show();
  if(session.state==='handoff')return null;
- const b=units.find((b,i)=>selected===b.id||typed===String(i+1)||typed===normalize(b.name));
+ const phraseBranch=resolveProfileBranchText(typed,units);
+ const b=units.find((b,i)=>selected===b.id||typed===String(i+1)||phraseBranch?.id===b.id);
  if(b){
   return {next:'handoff',attempts,branch:b.id,routeStatus:'same_number',payload:text(selectedBranchMessage(b,open?'selectedOpen':'selectedClosed',s,open))};
  }
