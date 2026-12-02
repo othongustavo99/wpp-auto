@@ -17,6 +17,7 @@ test('migration 006 atualiza o fluxo para atendimento na mesma conversa sem reap
  await migrate({connect:async()=>c});
  const all=executed.join('\n');
  assert.match(all,/006_in_chat_unit_selection|menuOpen/);
+ assert.match(all,/007_conversation_controls|attempts smallint/);
  assert.match(all,/Você continuará nesta mesma conversa/);
  assert.match(all,/UPDATE connect_branches SET destination_phone = NULL/);
  assert.doesNotMatch(all,/COALESCE\(destination_phone,CASE/);

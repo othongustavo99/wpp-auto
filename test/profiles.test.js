@@ -44,6 +44,15 @@ test('horário configurável, minuto exato, fuso, dias e espera manual',()=>{
  const p=profile('forp_01',s);assert.match(decideProfile(text('oi'),null,p,true).payload.text.body,/Bem-vindo à Bragança Paulista.*\n\nNossa equipe está em atendimento/s);assert.doesNotMatch(decideProfile(text('oi'),null,p,false).payload.text.body,/está em atendimento no momento/);
  assert.doesNotMatch(decideProfile(text('oi'),null,profile('forp_01'),true).payload.text.body,/está em atendimento no momento/);
 });
+test('limite de tentativas e expiração são configurações validadas do perfil',()=>{
+ const settings=validateSettings({sessionTtlHours:36,maxSelectionAttempts:2});assert.equal(settings.sessionTtlHours,36);assert.equal(settings.maxSelectionAttempts,2);
+ for(const bad of [{sessionTtlHours:0},{sessionTtlHours:169},{sessionTtlHours:1.5},{maxSelectionAttempts:-1},{maxSelectionAttempts:6}])assert.throws(()=>validateSettings(bad));
+ const p=profile('forp_02',settings);const first=decideProfile(text('oi'),null,p,true);assert.equal(first.next,'menu');assert.equal(first.attempts,0);
+ const once=decideProfile(text('x'),{state:'menu',attempts:0},p,true);assert.equal(once.next,'reminded');assert.equal(once.attempts,1);
+ const twice=decideProfile(text('x'),{state:'reminded',attempts:1},p,true);assert.equal(twice.next,'reminded');assert.equal(twice.attempts,2);
+ assert.equal(decideProfile(text('x'),{state:'reminded',attempts:2},p,true),null);
+ assert.equal(decideProfile(text('1'),{state:'reminded',attempts:2},p,true).next,'handoff');
+});
 test('configuração inválida falha fechada e perfil carregado do banco',async()=>{
  for(const bad of [{start:'25:00'},{days:[]},{end:'07:00'},{busy:'true'},{messages:{menuOpen:'{invalid}'}},{messages:{prompt:'x'.repeat(701)}}])assert.throws(()=>validateSettings(bad));
  let query='';const mock={query:async(q,args)=>{query=q;assert.deepEqual(args,['forp_03']);return {rows:[{branch_ids:['joanopolis'],settings:{start:'09:00'}}]};}};

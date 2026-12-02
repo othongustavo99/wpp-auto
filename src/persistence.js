@@ -22,7 +22,7 @@ export async function migrate(pool){
   try{await c.query('BEGIN');await c.query('SELECT pg_advisory_xact_lock(40400301)');
     await c.query(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/002_profiles.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/003_diagnostics.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/004_production.sql',import.meta.url),'utf8'));
     // Migration 005 was deprecated: no separate WhatsApp destination is used.
-    await c.query(await readFile(new URL('../migrations/006_in_chat_unit_selection.sql',import.meta.url),'utf8'));await c.query('COMMIT');
+    await c.query(await readFile(new URL('../migrations/006_in_chat_unit_selection.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/007_conversation_controls.sql',import.meta.url),'utf8'));await c.query('COMMIT');
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
 }
 export async function registerTest(pool,{phoneId,wabaId}){
@@ -62,16 +62,16 @@ export function createPersistentAutomation({pool,phoneId,wabaId,testRecipients,s
       const finish=async status=>c.query('UPDATE connect_events SET status=$3,recipient=NULL,intent=NULL,finished_at=now() WHERE number_id=$1 AND message_hash=$2',[...args,status]);
       if(!allowedRecipient(job.recipient)||new Date(job.occurred_at).getTime()<activatedAt||now()-new Date(job.occurred_at).getTime()>=(testNumberId==='waha_test'?600000:maxAge)){await finish('expired');return;}
       if(job.intent?.testProfile!==testProfile){await finish('expired');return;}
-      const state=(await c.query('SELECT state,branch_id FROM connect_sessions WHERE number_id=$1 AND contact_hash=$2 AND expires_at>now()',[job.number_id,job.contact_hash])).rows[0];
+      const state=(await c.query('SELECT state,branch_id,attempts FROM connect_sessions WHERE number_id=$1 AND contact_hash=$2 AND expires_at>now()',[job.number_id,job.contact_hash])).rows[0];
       const profile=await loadProfile(c,testProfile);
       const open=profileOpen(new Date(now()),profile.settings,tz);
       const plan=decideProfile(job.intent,state?.state,profile,open);
       if(!plan){
         // Keep human handoff active while the authorized contact keeps chatting.
-        if(testNumberId==='waha_test'&&state?.state==='handoff')await c.query("UPDATE connect_sessions SET expires_at=now()+interval '24 hours' WHERE number_id=$1 AND contact_hash=$2 AND state='handoff'",[job.number_id,job.contact_hash]);
+        if(testNumberId==='waha_test'&&state?.state==='handoff')await c.query("UPDATE connect_sessions SET expires_at=now()+$3 * interval '1 hour' WHERE number_id=$1 AND contact_hash=$2 AND state='handoff'",[job.number_id,job.contact_hash,profile.settings.sessionTtlHours]);
         await finish('done');return;
       }
-      const saveState=()=>c.query(`INSERT INTO connect_sessions(number_id,contact_hash,state,branch_id,expires_at) VALUES($1,$2,$3,$4,now()+interval '24 hours') ON CONFLICT(number_id,contact_hash) DO UPDATE SET state=EXCLUDED.state,branch_id=EXCLUDED.branch_id,expires_at=EXCLUDED.expires_at`,[job.number_id,job.contact_hash,plan.next,plan.branch??null]);
+      const saveState=()=>c.query(`INSERT INTO connect_sessions(number_id,contact_hash,state,branch_id,attempts,expires_at) VALUES($1,$2,$3,$4,$5,now()+$6 * interval '1 hour') ON CONFLICT(number_id,contact_hash) DO UPDATE SET state=EXCLUDED.state,branch_id=EXCLUDED.branch_id,attempts=EXCLUDED.attempts,expires_at=EXCLUDED.expires_at`,[job.number_id,job.contact_hash,plan.next,plan.branch??null,plan.attempts??0,profile.settings.sessionTtlHours]);
       // WAHA: checkpoint BEFORE sending. A timeout or unexpected response can
       // occur after delivery; repeating greetings on every new message is worse
       // than a failed prompt. Explicit MENU recovers a failed/uncertain step.

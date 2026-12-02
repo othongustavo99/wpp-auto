@@ -6,7 +6,7 @@ export const profileAssignments=Object.freeze({
  forp_02:['cambui','monte_verde','camanducaia'],
  forp_03:['joanopolis'],
 });
-export const defaults=Object.freeze({days:['Mon','Tue','Wed','Thu','Fri'],start:'08:00',end:'17:00',busy:false,automationEnabled:true,messages:{
+export const defaults=Object.freeze({days:['Mon','Tue','Wed','Thu','Fri'],start:'08:00',end:'17:00',busy:false,automationEnabled:true,sessionTtlHours:24,maxSelectionAttempts:1,messages:{
  directOpen:'Olá! Você está falando diretamente com a unidade {unidade} da FORP Segurança & Saúde do Trabalho. Seja bem-vindo(a)! Recebemos seu contato e nossa equipe dará continuidade ao atendimento assim que possível.',
  directClosed:'Olá! Você está falando diretamente com a unidade {unidade} da FORP Segurança & Saúde do Trabalho. Seja bem-vindo(a)! No momento, estamos fora do expediente. Nosso horário de atendimento é {horario}. Retornaremos no próximo expediente.',
  menuOpen:'Olá! Seja bem-vindo(a) ao atendimento regional da FORP Segurança & Saúde do Trabalho. Este número atende Cambuí, Monte Verde e Camanducaia. Selecione a unidade relacionada ao seu atendimento. Você continuará nesta mesma conversa.',
@@ -24,7 +24,7 @@ export function validateSettings(raw={}){
  if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('Invalid profile settings');
  if(Object.keys(raw).some(k=>!Object.hasOwn(defaults,k))||('messages' in raw&&(!raw.messages||typeof raw.messages!=='object'||Array.isArray(raw.messages))))throw Error('Invalid profile fields');
  const s={...defaults,...raw,messages:{...defaults.messages,...raw.messages}};
- if(!Array.isArray(s.days)||!s.days.length||new Set(s.days).size!==s.days.length||!s.days.every(d=>Object.hasOwn(dayNames,d))||!timeValid(s.start)||!timeValid(s.end)||s.start>=s.end||typeof s.busy!=='boolean'||typeof s.automationEnabled!=='boolean')throw Error('Invalid schedule');
+ if(!Array.isArray(s.days)||!s.days.length||new Set(s.days).size!==s.days.length||!s.days.every(d=>Object.hasOwn(dayNames,d))||!timeValid(s.start)||!timeValid(s.end)||s.start>=s.end||typeof s.busy!=='boolean'||typeof s.automationEnabled!=='boolean'||!Number.isInteger(s.sessionTtlHours)||s.sessionTtlHours<1||s.sessionTtlHours>168||!Number.isInteger(s.maxSelectionAttempts)||s.maxSelectionAttempts<0||s.maxSelectionAttempts>5)throw Error('Invalid schedule');
  for(const [k,v] of Object.entries(s.messages))if(!Object.hasOwn(defaults.messages,k)||typeof v!=='string'||!v.trim()||v.length>700||/\{(?!unidade\}|horario\})/.test(v))throw Error('Invalid profile message');
  return s;
 }
@@ -60,20 +60,22 @@ function selectedBranchMessage(branch,kind,settings,open){
 }
 export function decideProfile(msg,state,profile,open){
  const {settings:s,branches:units}=profile,m=s.messages;
+ const session=typeof state==='string'?{state,attempts:state==='reminded'?1:0}:state??{state:null,attempts:0};
+ const attempts=Number.isInteger(session.attempts)&&session.attempts>=0?session.attempts:0;
  if(!s.automationEnabled)return null;
  const typed=msg.type==='text'?normalize(msg.text?.body):'';
  const selected=msg.type==='interactive'&&msg.interactive?.type==='list_reply'?msg.interactive.list_reply?.id:'';
  const directWelcome=(branch,kind)=>({next:'handoff',branch:branch.id,payload:text([render(m[kind],s,branch.name),open&&s.busy?render(m.busy,s,branch.name):'',render(m.prompt,s,branch.name)].filter(Boolean).join('\n\n'))});
  // Bragança and Joanópolis have dedicated incoming numbers: one greeting only, no menu.
- if(units.length===1)return state?null:directWelcome(units[0],open?'directOpen':'directClosed');
- const show=()=>({next:'menu',payload:{type:'interactive',interactive:{type:'list',body:{text:render(m[open?'menuOpen':'menuClosed'],s)},footer:{text:'FORP | Atendimento'},action:{button:'Escolher unidade',sections:[{title:'Unidades FORP',rows:units.map(b=>({id:b.id,title:b.name}))}]}}}});
+ if(units.length===1)return session.state?null:directWelcome(units[0],open?'directOpen':'directClosed');
+ const show=()=>({next:'menu',attempts:0,payload:{type:'interactive',interactive:{type:'list',body:{text:render(m[open?'menuOpen':'menuClosed'],s)},footer:{text:'FORP | Atendimento'},action:{button:'Escolher unidade',sections:[{title:'Unidades FORP',rows:units.map(b=>({id:b.id,title:b.name}))}]}}}});
  // MENU deliberately restarts the selection flow, including after human handoff.
- if(typed==='menu'||!state)return show();
- if(state==='handoff')return null;
+ if(typed==='menu'||!session.state)return show();
+ if(session.state==='handoff')return null;
  const b=units.find((b,i)=>selected===b.id||typed===String(i+1)||typed===normalize(b.name));
  if(b){
-  return {next:'handoff',branch:b.id,routeStatus:'same_number',payload:text(selectedBranchMessage(b,open?'selectedOpen':'selectedClosed',s,open))};
+  return {next:'handoff',attempts,branch:b.id,routeStatus:'same_number',payload:text(selectedBranchMessage(b,open?'selectedOpen':'selectedClosed',s,open))};
  }
- if(state==='menu'&&['text','interactive'].includes(msg.type))return {next:'reminded',payload:text(render(m.invalid,s))};
+ if(['menu','reminded'].includes(session.state)&&['text','interactive'].includes(msg.type)&&attempts<s.maxSelectionAttempts)return {next:'reminded',attempts:attempts+1,payload:text(render(m.invalid,s))};
  return null;
 }
