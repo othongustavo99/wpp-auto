@@ -1,0 +1,9 @@
+40Hz Connect — Etapa 5.0
+Diagnóstico privado das quatro sessões WAHA
+
+- Amplia o diagnóstico já autenticado para listar connect_test e as três sessões FORP.
+- Usa somente GET /api/sessions?all=true, sem iniciar, parar, reiniciar, parear ou enviar mensagens.
+- Mostra apenas estados normalizados e confirmação booleana dos metadados de propriedade.
+- Nunca devolve telefone completo, me.id, metadados brutos, webhooks, HMAC ou credenciais.
+- Ignora sessões desconhecidas e normaliza status inesperados para UNKNOWN.
+- Sem migração SQL e sem novas dependências.

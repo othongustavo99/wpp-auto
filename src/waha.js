@@ -146,6 +146,27 @@ export function createWahaDiagnostics({pool,client,config,log=console.log}){
   catch(e){return {state:stateOf(e),...(e?.httpStatus?{httpStatus:e.httpStatus}:{}),...(e?.responseData&&typeof e.responseData==='object'?{data:e.responseData}:{})};}
  }
  const safeText=(v,max=100)=>typeof v==='string'&&v.length<=max?v:null;
+ const monitoredSessions=[
+  {name:config.session,label:'Sessão de teste'},
+  {name:'forp_braganca',label:'Bragança Paulista',numberId:'forp_01'},
+  {name:'forp_demais',label:'Demais localidades',numberId:'forp_02'},
+  {name:'forp_joanopolis',label:'Joanópolis',numberId:'forp_03'}
+ ];
+ const knownSessionStatuses=new Set(['STARTING','SCAN_QR_CODE','WORKING','FAILED','STOPPED','PASSKEY_REQUIRED','PASSKEY_CONFIRMATION_REQUIRED']);
+ function summarizeSessions(list){
+  const byName=new Map(list.filter(item=>item&&typeof item==='object'&&typeof item.name==='string').map(item=>[item.name,item]));
+  return monitoredSessions.map(target=>{
+   const session=byName.get(target.name);
+   if(!session)return {...target,status:'NOT_FOUND'};
+   const status=knownSessionStatuses.has(session.status)?session.status:'UNKNOWN';
+   if(target.numberId){
+    const metadata=session.config?.metadata??session.metadata??{};
+    return {name:target.name,label:target.label,numberId:target.numberId,status,owned:metadata['connect.owner']==='40hz-connect-forp'&&metadata['connect.number_id']===target.numberId};
+   }
+   const identity=!config.expected?'not_configured':status!=='WORKING'?'unknown':userId(session.me?.id)===config.expected?'ok':'mismatch';
+   return {name:target.name,label:target.label,status,identity};
+  });
+ }
  function runtimeEnvironment(raw){
   const e=raw&&typeof raw==='object'?raw:{};
   const bool=v=>v===true||v==='true'?true:v===false||v==='false'?false:null;
@@ -176,7 +197,8 @@ export function createWahaDiagnostics({pool,client,config,log=console.log}){
  }
  async function report(){
   let api={connection:{state:'unavailable'},session:{state:'unknown'},identity:{state:'unknown'}};
-  try{const list=await client.list();if(!Array.isArray(list))throw Error('unexpected response');api.connection={state:'ok'};const s=list.find(x=>x.name===config.session);api.session={state:s?.status==='WORKING'?'ok':s?'not_ready':'not_found',...(s&&['STARTING','SCAN_QR_CODE','WORKING','FAILED','STOPPED'].includes(s.status)?{detail:s.status}:{})};api.identity={state:!config.expected?'not_configured':s?.status!=='WORKING'?'unknown':userId(s.me?.id)===config.expected?'ok':'mismatch'};}catch(e){api.connection={state:e.httpStatus?'error':'unavailable',...(e.httpStatus?{errorCode:e.httpStatus}:{})};}
+  let sessions={state:'unavailable',items:[]};
+  try{const list=await client.list();if(!Array.isArray(list))throw Error('unexpected response');api.connection={state:'ok'};const s=list.find(x=>x.name===config.session);api.session={state:s?.status==='WORKING'?'ok':s?'not_ready':'not_found',...(s&&['STARTING','SCAN_QR_CODE','WORKING','FAILED','STOPPED'].includes(s.status)?{detail:s.status}:{})};api.identity={state:!config.expected?'not_configured':s?.status!=='WORKING'?'unknown':userId(s.me?.id)===config.expected?'ok':'mismatch'};sessions={state:'ok',items:summarizeSessions(list)};}catch(e){api.connection={state:e.httpStatus?'error':'unavailable',...(e.httpStatus?{errorCode:e.httpStatus}:{})};sessions={state:e.httpStatus?'error':'unavailable',...(e.httpStatus?{httpStatus:e.httpStatus}:{ }),items:[]};}
   const [ping,version,status,health,environment]=await Promise.all([readOnly('ping'),readOnly('serverVersion'),readOnly('serverStatus'),readOnly('health'),readOnly('serverEnvironment')]);
   const pingData=ping.data&&typeof ping.data==='object'?ping.data:{};
   const serverData=version.data&&typeof version.data==='object'?version.data:{};
@@ -190,7 +212,7 @@ export function createWahaDiagnostics({pool,client,config,log=console.log}){
    engineConfig:runtimeEnvironment(envData)
   };
   const [history,queue,errors]=await Promise.all([pool.query("SELECT kind,count(*)::int AS count FROM connect_diagnostics WHERE scope='waha_test' AND observed_at>now()-interval '7 days' GROUP BY kind"),pool.query("SELECT status,count(*)::int AS count FROM connect_events WHERE number_id='waha_test' GROUP BY status"),pool.query("SELECT kind,error_codes,observed_at FROM connect_diagnostics WHERE scope='waha_test' AND kind IN ('failed','send_error') AND observed_at>now()-interval '7 days' ORDER BY observed_at DESC LIMIT 10")]);
-  return {provider:'waha',api,runtime,history:history.rows,queue:queue.rows,errors:errors.rows,authorizedRecipients:config.recipients.length};
+  return {provider:'waha',api,sessions,runtime,history:history.rows,queue:queue.rows,errors:errors.rows,authorizedRecipients:config.recipients.length};
  }
  return {record,report};
 }

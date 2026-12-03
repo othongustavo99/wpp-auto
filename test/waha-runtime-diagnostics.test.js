@@ -38,6 +38,38 @@ test('WAHA runtime diagnostics usa apenas GET nos endpoints de leitura',async()=
   assert.equal(report.runtime.engineConfig.nowebWaVersion,'auto-web');
 });
 
+test('diagnóstico lista somente as quatro sessões conhecidas com estado e propriedade redigidos',async()=>{
+  const secret='session-secret-must-not-appear';
+  const client={
+    list:async()=>[
+      {name:'connect_test',status:'STOPPED',me:{id:config.expected+'@c.us'},config:{apiKey:secret}},
+      {name:'forp_braganca',status:'STOPPED',config:{metadata:{'connect.owner':'40hz-connect-forp','connect.number_id':'forp_01'},webhooks:[{hmac:{key:secret}}]},me:{id:'5511999993333@c.us'}},
+      {name:'forp_demais',status:'WORKING',metadata:{'connect.owner':'third-party','connect.number_id':'forp_02'},me:{id:'5511999994444@c.us'}},
+      {name:'forp_joanopolis',status:'WAITING_FOR_SOMETHING',metadata:{'connect.owner':'40hz-connect-forp','connect.number_id':'forp_03'}},
+      {name:'unrelated_session',status:'WORKING',me:{id:'5511999995555@c.us'}}
+    ]
+  };
+  const report=await createWahaDiagnostics({pool,client,config}).report();
+  assert.equal(report.sessions.state,'ok');
+  assert.deepEqual(report.sessions.items.map(x=>x.name),['connect_test','forp_braganca','forp_demais','forp_joanopolis']);
+  assert.deepEqual(report.sessions.items.map(x=>x.status),['STOPPED','STOPPED','WORKING','UNKNOWN']);
+  assert.equal(report.sessions.items[0].identity,'unknown');
+  assert.equal(report.sessions.items[1].owned,true);
+  assert.equal(report.sessions.items[2].owned,false);
+  assert.equal(report.sessions.items[3].owned,true);
+  const serialized=JSON.stringify(report);
+  for(const forbidden of [secret,config.expected,'5511999993333','5511999994444','5511999995555','unrelated_session','connect.owner','connect.number_id','webhooks','apiKey'])assert.ok(!serialized.includes(forbidden),`diagnóstico expôs ${forbidden}`);
+});
+
+test('falha ao listar sessões não inventa estados nem interrompe o restante do diagnóstico',async()=>{
+  const error=Error('private detail');error.httpStatus=503;
+  const report=await createWahaDiagnostics({pool,client:{list:async()=>{throw error;}} ,config}).report();
+  assert.equal(report.sessions.state,'error');
+  assert.equal(report.sessions.httpStatus,503);
+  assert.deepEqual(report.sessions.items,[]);
+  assert.equal(report.api.connection.state,'error');
+});
+
 test('runtime diagnostics nunca devolve chaves, URLs de banco, webhook ou telefone completo',async()=>{
   const secret='secret-that-must-not-appear';
   const client={
