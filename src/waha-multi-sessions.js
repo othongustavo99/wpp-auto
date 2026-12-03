@@ -34,13 +34,19 @@ function normalizeStatus(status) {
   return allowedStatuses.has(status) ? status : 'UNKNOWN';
 }
 
-export function createWahaMultiSessionManager({pool, client, config, webhookUrl = 'http://wpp-auto.railway.internal:8080/webhook/waha', commercialAutomationEnabled = false}) {
+export function createWahaMultiSessionManager({pool, client, config, webhookUrl = 'http://wpp-auto.railway.internal:8080/webhook/waha', commercialAutomationEnabled = false, pilotApprovalReference = '', pilotApprovalNumberId = ''}) {
   if (!pool || typeof pool.query !== 'function') throw new TypeError('PostgreSQL pool inválido');
   if (!client || typeof client.list !== 'function') throw new TypeError('Cliente WAHA inválido');
   if (!config?.hookSecret || config.hookSecret.length < 32) throw new Error('Segredo de webhook WAHA inválido');
   const callback = validateWebhookUrl(webhookUrl);
   const locks = new Set();
   const pilotMasterEnabled = commercialAutomationEnabled === true;
+  // A reference is only a pointer to the written FORP authorization; never store the
+  // authorization document or personal data in Railway variables or application logs.
+  const approvalReferenceValid = typeof pilotApprovalReference === 'string' &&
+    /^[A-Za-z0-9][A-Za-z0-9._/#-]{2,79}$/.test(pilotApprovalReference.trim());
+  const approvalNumberIdValid = forpWahaSessionDefinitions.some(item => item.numberId === pilotApprovalNumberId);
+  const hasApprovalFor = numberId => approvalReferenceValid && approvalNumberIdValid && pilotApprovalNumberId === numberId;
 
   const sessionConfig = numberId => ({
     metadata: {'connect.owner': owner, 'connect.number_id': numberId},
@@ -149,7 +155,8 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     const connectionEnabled = registry.connectionEnabled === true && ownedByApp && errorCode !== 'identity_mismatch' && status !== 'STOPPED';
     const automationEnabled = registry.automationEnabled === true && connectionEnabled && status === 'WORKING' && identity === 'ok';
     const pilotActiveElsewhere = !!activePilotNumberId && activePilotNumberId !== registry.numberId;
-    const canConnect = registry.configured && !config.enabled && !automationEnabled && (!exists || ownedByApp) && identity !== 'mismatch';
+    const approvalReferenceRecorded = hasApprovalFor(registry.numberId);
+    const canConnect = approvalReferenceRecorded && registry.configured && !config.enabled && !automationEnabled && (!exists || ownedByApp) && identity !== 'mismatch';
     const canQr = registry.configured && ownedByApp && status === 'SCAN_QR_CODE' && !automationEnabled;
     const canDisconnect = ownedByApp && status !== 'STOPPED';
     const canReconnect = registry.configured && ownedByApp && !config.enabled && !automationEnabled && status !== 'SCAN_QR_CODE' && status !== 'STARTING' && identity !== 'mismatch';
@@ -177,9 +184,10 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       canDisconnect,
       canReconnect,
       pilotMasterEnabled,
+      approvalReferenceRecorded,
       pilotActiveElsewhere,
       activePilotNumberId: pilotActiveElsewhere ? activePilotNumberId : null,
-      canEnableAutomation: pilotMasterEnabled && !pilotActiveElsewhere && registry.configured && ownedByApp && identity === 'ok' && status === 'WORKING' && connectionEnabled && !automationEnabled,
+      canEnableAutomation: pilotMasterEnabled && approvalReferenceRecorded && !pilotActiveElsewhere && registry.configured && ownedByApp && identity === 'ok' && status === 'WORKING' && connectionEnabled && !automationEnabled,
       canDisableAutomation: automationEnabled
     };
   }
@@ -228,6 +236,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     return exclusive(numberId, async () => {
       const row = await configFor(numberId);
       await assertConfigured(numberId);
+      if (!hasApprovalFor(numberId)) throw fail('Conexão comercial bloqueada: registre a referência escrita da FORP e vincule-a a esta linha em FORP_PILOT_APPROVAL_REFERENCE e FORP_PILOT_APPROVAL_NUMBER_ID.', 423);
       if (config.enabled) throw fail('Desative WAHA_AUTOMATION_ENABLED antes de conectar linhas comerciais.');
       const definition = forpWahaSessionDefinitions.find(item => item.numberId === numberId);
       const sessions = await getSessionList();
@@ -314,6 +323,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
         return current(numberId);
       }
 
+      if (!hasApprovalFor(numberId)) throw fail('Piloto comercial bloqueado: registre a referência escrita da FORP e vincule-a a esta linha em FORP_PILOT_APPROVAL_REFERENCE e FORP_PILOT_APPROVAL_NUMBER_ID.', 423);
       if (!pilotMasterEnabled) throw fail('Piloto comercial bloqueado. A variável mestre FORP_WAHA_AUTOMATION_ENABLED permanece desativada.', 423);
       await assertConfigured(numberId);
       const row = await getWahaSessionConfig(pool, numberId);
@@ -364,6 +374,97 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     });
   }
 
+  async function preflight(numberId) {
+    const definition = forpWahaSessionDefinitions.find(item => item.numberId === numberId);
+    if (!definition) throw fail('Número FORP desconhecido.', 404);
+
+    const read = async fn => {
+      if (typeof fn !== 'function') return {ok: false, value: null};
+      try { return {ok: true, value: await fn()}; }
+      catch { return {ok: false, value: null}; }
+    };
+    const [registryRead, sessionsRead, pingRead, versionRead, healthRead, environmentRead, profileRead] = await Promise.all([
+      read(() => listWahaSessionRegistry(pool)),
+      read(() => getSessionList()),
+      read(typeof client.ping === 'function' ? () => client.ping() : null),
+      read(typeof client.serverVersion === 'function' ? () => client.serverVersion() : null),
+      read(typeof client.health === 'function' ? () => client.health() : null),
+      read(typeof client.serverEnvironment === 'function' ? () => client.serverEnvironment() : null),
+      read(() => loadProfile(pool, definition.profileId))
+    ]);
+
+    const registry = registryRead.ok ? registryRead.value.find(item => item.numberId === numberId) : null;
+    const sessions = sessionsRead.ok ? sessionsRead.value : [];
+    const session = sessions.find(item => item?.name === definition.sessionName) || null;
+    const owned = !!session && isOwned(session, numberId);
+    const identity = sessionIdentity(session, definition.expectedNumber);
+    const sessionStatus = session?.status || 'NOT_CONFIGURED';
+    const profileEnabled = profileRead.ok && profileRead.value?.settings?.automationEnabled === true;
+    const activeElsewhere = registryRead.ok && registryRead.value.some(item => item.numberId !== numberId && item.automationEnabled === true);
+
+    const env = environmentRead.value && typeof environmentRead.value === 'object' ? environmentRead.value : {};
+    const engine = typeof env.WHATSAPP_DEFAULT_ENGINE === 'string' ? env.WHATSAPP_DEFAULT_ENGINE.toUpperCase() : '';
+    const storageBackend = env.WHATSAPP_SESSIONS_POSTGRESQL_URL ? 'postgresql' : env.WHATSAPP_SESSIONS_MONGODB_URL ? 'mongodb' : 'local';
+    const storagePath = typeof env.WAHA_LOCAL_STORE_BASE_DIR === 'string' ? env.WAHA_LOCAL_STORE_BASE_DIR : '/app/.sessions';
+    const health = healthRead.value && typeof healthRead.value === 'object' ? healthRead.value : {};
+    const healthParts = {...(health.info || {}), ...(health.error || {}), ...(health.details || {})};
+    const storageHealth = healthParts['sessionsFiles.space'] && typeof healthParts['sessionsFiles.space'] === 'object' ? healthParts['sessionsFiles.space'] : null;
+    const storageHealthPath = typeof storageHealth?.path === 'string' ? storageHealth.path : storagePath;
+    const storageHealthOk = health.status === 'ok' && ['ok', 'up'].includes(storageHealth?.status) && storageHealthPath === '/app/.sessions';
+    const privateApi = (() => {
+      try { const url = new URL(config.base); return url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname.endsWith('.railway.internal')); }
+      catch { return false; }
+    })();
+    const webhookSecure = typeof config.hookSecret === 'string' && config.hookSecret.length >= 32 && !!callback;
+    const apiReady = sessionsRead.ok && pingRead.ok;
+    const infrastructureReady = registry?.configured === true && apiReady && privateApi && engine === 'NOWEB' && storageBackend === 'local' && storagePath === '/app/.sessions' && storageHealthOk && webhookSecure && config.enabled === false;
+    const sessionReady = owned && sessionStatus === 'WORKING' && identity === 'ok' && registry?.connectionEnabled === true;
+    const noOtherPilot = !activeElsewhere;
+    const technicalReady = infrastructureReady && sessionReady && profileEnabled && noOtherPilot;
+    const approvalReferenceRecorded = hasApprovalFor(numberId);
+    const readyToConnect = infrastructureReady && approvalReferenceRecorded && (!session || owned) && identity !== 'mismatch';
+    const readyForActivation = technicalReady && approvalReferenceRecorded && pilotMasterEnabled;
+
+    const checks = [
+      {id: 'registry', label: 'Cadastro PostgreSQL da linha', status: registry?.configured ? 'ok' : 'blocked', detail: registry?.configured ? 'Empresa, número, sessão e perfil correspondem ao cadastro oficial.' : 'Cadastro ausente ou divergente; revise as tabelas de números e sessões.'},
+      {id: 'api', label: 'API WAHA e conectividade', status: apiReady && privateApi ? 'ok' : 'blocked', detail: apiReady && privateApi ? 'API responde pela rede privada ou HTTPS.' : 'WAHA indisponível ou endereço não privado.'},
+      {id: 'server_version', label: 'Versão do WAHA', status: versionRead.ok && typeof versionRead.value?.version === 'string' ? 'ok' : 'pending', detail: versionRead.ok && typeof versionRead.value?.version === 'string' ? 'Versão identificada pela API.' : 'A versão não foi retornada pelo endpoint de diagnóstico.'},
+      {id: 'engine', label: 'Motor configurado', status: engine === 'NOWEB' ? 'ok' : 'blocked', detail: engine === 'NOWEB' ? 'NOWEB confirmado.' : 'O motor não foi confirmado como NOWEB.'},
+      {id: 'storage', label: 'Persistência das credenciais', status: storageHealthOk && storageBackend === 'local' && storagePath === '/app/.sessions' ? 'ok' : 'blocked', detail: storageHealthOk && storageBackend === 'local' && storagePath === '/app/.sessions' ? 'Volume local saudável em /app/.sessions.' : 'Não foi possível confirmar o volume local saudável em /app/.sessions.'},
+      {id: 'webhook', label: 'Webhook assinado', status: webhookSecure ? 'ok' : 'blocked', detail: webhookSecure ? 'Segredo HMAC presente e callback validado.' : 'Configuração HMAC/callback incompleta.'},
+      {id: 'session_owner', label: 'Propriedade da sessão', status: !session ? 'pending' : owned ? 'ok' : 'blocked', detail: !session ? 'Sessão comercial ainda não criada.' : owned ? 'Sessão identificada como pertencente ao 40Hz Connect.' : 'Já existe uma sessão com esse nome que não pertence ao 40Hz Connect.'},
+      {id: 'session_status', label: 'Estado da sessão', status: sessionStatus === 'WORKING' ? 'ok' : 'pending', detail: sessionStatus === 'WORKING' ? 'WAHA informa WORKING.' : `Estado atual: ${sessionStatus}.`},
+      {id: 'identity', label: 'Identidade do WhatsApp', status: identity === 'ok' ? 'ok' : identity === 'mismatch' ? 'blocked' : 'pending', detail: identity === 'ok' ? 'Número conectado corresponde ao número cadastrado.' : identity === 'mismatch' ? 'Identidade divergente. Não pareie nem envie mensagens.' : 'A identidade ainda não pode ser confirmada.'},
+      {id: 'connection_flag', label: 'Conexão registrada no sistema', status: registry?.connectionEnabled === true ? 'ok' : 'pending', detail: registry?.connectionEnabled === true ? 'Conexão administrativa habilitada.' : 'Conecte e confirme a sessão antes de ativar o atendimento.'},
+      {id: 'profile', label: 'Perfil de atendimento', status: !profileRead.ok ? 'blocked' : profileEnabled ? 'ok' : 'pending', detail: !profileRead.ok ? 'Não foi possível consultar o perfil.' : profileEnabled ? 'Automação do perfil habilitada.' : 'Perfil pausado no painel.'},
+      {id: 'single_pilot', label: 'Piloto único', status: noOtherPilot ? 'ok' : 'blocked', detail: noOtherPilot ? 'Nenhuma outra linha está com automação habilitada.' : 'Outra linha comercial já está marcada como piloto.'},
+      {id: 'approval', label: 'Autorização escrita da FORP', status: approvalReferenceRecorded ? 'ok' : 'pending', detail: approvalReferenceRecorded ? 'Referência de autorização registrada na configuração do backend.' : 'Aguardando autorização escrita; registre apenas o identificador do documento/protocolo.'},
+      {id: 'test_engine', label: 'Automação da sessão de teste', status: config.enabled === false ? 'ok' : 'blocked', detail: config.enabled === false ? 'WAHA_AUTOMATION_ENABLED está desligada.' : 'Desligue a automação da sessão de teste antes do piloto comercial.'},
+      {id: 'master', label: 'Interruptor mestre comercial', status: pilotMasterEnabled ? 'ok' : 'pending', detail: pilotMasterEnabled ? 'Interruptor mestre ligado.' : 'Permanece desligado nesta fase de preparação.'}
+    ];
+    const blockers = checks.filter(item => item.status === 'blocked').length;
+    const pending = checks.filter(item => item.status === 'pending').length;
+    const serverVersion = versionRead.ok && versionRead.value && typeof versionRead.value.version === 'string' ? versionRead.value.version.slice(0, 40) : null;
+    return {
+      numberId,
+      sessionName: definition.sessionName,
+      checkedAt: new Date().toISOString(),
+      sessionStatus,
+      identity: identity === 'ok' ? 'confirmed' : identity === 'mismatch' ? 'mismatch' : 'unconfirmed',
+      engine: engine || 'unknown',
+      serverVersion,
+      technicalReady,
+      readyToConnect,
+      readyForActivation,
+      blockers,
+      pending,
+      status: readyForActivation ? 'READY_FOR_ACTIVATION' : blockers > 0 ? 'NOT_READY' : !approvalReferenceRecorded ? 'WAITING_FOR_AUTHORIZATION' : technicalReady ? 'WAITING_FOR_MASTER' : readyToConnect ? 'READY_TO_CONNECT' : 'NOT_READY',
+      approvalReferenceRecorded,
+      pilotMasterEnabled,
+      checks
+    };
+  }
+
   async function qr(numberId) {
     const row = await configFor(numberId);
     await assertConfigured(numberId);
@@ -385,6 +486,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     disconnect,
     reconnect,
     qr,
+    preflight,
     setAutomation
   };
 }

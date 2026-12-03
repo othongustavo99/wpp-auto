@@ -42,6 +42,13 @@ export function createAdmin({pool,diagnostics,commercial,sessionControl,wahaMult
    if(!wahaMultiSessions)return send(503,{error:'Gerenciador de sessões indisponível'});
    try{return send(200,{lines:await wahaMultiSessions.list()});}catch(e){return send(502,{error:'Não foi possível consultar as sessões WAHA. Confira a saúde do serviço.'});}
   }
+  const preflightMatch=/^\/admin\/api\/waha-numbers\/(forp_01|forp_02|forp_03)\/preflight$/.exec(path);
+  if(preflightMatch){
+   if(!wahaMultiSessions||typeof wahaMultiSessions.preflight!=='function')return send(503,{error:'Pré-verificação indisponível'});
+   if(req.method!=='GET')return send(405,{error:'Método inválido'});
+   try{return send(200,await wahaMultiSessions.preflight(preflightMatch[1]));}
+   catch(e){if(e.status)return send(e.status,{error:e.message});return send(502,{error:'Não foi possível concluir a pré-verificação. Confira a saúde do WAHA e do PostgreSQL.'});}
+  }
   const pilotMatch=/^\/admin\/api\/waha-numbers\/(forp_01|forp_02|forp_03)\/automation$/.exec(path);
   if(pilotMatch){
    if(!wahaMultiSessions||typeof wahaMultiSessions.setAutomation!=='function')return send(503,{error:'Controle de piloto indisponível'});

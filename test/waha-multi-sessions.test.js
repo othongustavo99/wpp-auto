@@ -10,6 +10,7 @@ const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwM
 const branchIds = [['braganca'], ['cambui', 'monte_verde', 'camanducaia'], ['joanopolis']];
 
 function fixture(override = {}) {
+  const {approvalNumberId = 'forp_01', ...configOverrides} = override;
   const rows = forpWahaSessionDefinitions.map((definition, index) => ({
     number_id: definition.numberId,
     session_name: definition.sessionName,
@@ -69,8 +70,8 @@ function fixture(override = {}) {
     },
     getQR: async name => { calls.push(['qr', name]); return {mimetype: 'image/png', data: png}; }
   };
-  const config = {enabled: false, hookSecret, ...override};
-  const manager = createWahaMultiSessionManager({pool, client, config});
+  const config = {enabled: false, hookSecret, ...configOverrides};
+  const manager = createWahaMultiSessionManager({pool, client, config, pilotApprovalReference: 'FORP-AUTORIZACAO-2026-001', pilotApprovalNumberId: approvalNumberId});
   return {manager, pool, client, config, rows, sessions, calls};
 }
 
@@ -105,7 +106,7 @@ test('conectar cria apenas a sessão escolhida, configura webhook HMAC e mantém
 });
 
 test('QR só é entregue para sessão própria em SCAN_QR_CODE e PNG válido', async () => {
-  const f = fixture();
+  const f = fixture({approvalNumberId: 'forp_02'});
   await f.manager.connect('forp_02');
   const image = await f.manager.qr('forp_02');
   assert.deepEqual(image, {mimetype: 'image/png', data: png});
@@ -115,7 +116,7 @@ test('QR só é entregue para sessão própria em SCAN_QR_CODE e PNG válido', a
 });
 
 test('confirma identidade exata e pausa sem apagar autenticação', async () => {
-  const f = fixture();
+  const f = fixture({approvalNumberId: 'forp_03'});
   await f.manager.connect('forp_03');
   const session = f.sessions.get('forp_joanopolis');
   session.status = 'WORKING';
@@ -133,7 +134,7 @@ test('confirma identidade exata e pausa sem apagar autenticação', async () => 
 });
 
 test('reconexão preserva credenciais e não faz logout', async () => {
-  const f = fixture();
+  const f = fixture({approvalNumberId: 'forp_02'});
   await f.manager.connect('forp_02');
   const session = f.sessions.get('forp_demais');
   session.status = 'WORKING';

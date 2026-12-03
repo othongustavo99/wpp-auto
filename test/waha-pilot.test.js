@@ -9,7 +9,7 @@ const hookSecret='pilot-hook-secret-'.padEnd(40,'x');
 const branches=[['braganca'],['cambui','monte_verde','camanducaia'],['joanopolis']];
 const owner='40hz-connect-forp';
 
-function fixture({master=true, profileEnabled=true, activeLine=null, connectedLine='forp_01', identity='correct'}={}) {
+function fixture({master=true, profileEnabled=true, activeLine=null, connectedLine='forp_01', identity='correct', approvalNumberId='forp_01'}={}) {
   const rows=forpWahaSessionDefinitions.map((d,i)=>({
     number_id:d.numberId,session_name:d.sessionName,expected_number:d.expectedNumber,profile_id:d.profileId,
     connection_enabled:d.numberId===connectedLine,automation_enabled:d.numberId===activeLine,
@@ -71,7 +71,7 @@ function fixture({master=true, profileEnabled=true, activeLine=null, connectedLi
   };
   const pool={query:baseQuery,connect:async()=>connection};
   const client={list:async()=>[...sessions.values()].map(s=>structuredClone(s))};
-  const manager=createWahaMultiSessionManager({pool,client,config:{enabled:false,hookSecret},commercialAutomationEnabled:master});
+  const manager=createWahaMultiSessionManager({pool,client,config:{enabled:false,hookSecret},commercialAutomationEnabled:master,pilotApprovalReference:'FORP-AUTORIZACAO-2026-001',pilotApprovalNumberId:approvalNumberId});
   return {manager,pool,client,rows,sessions,state};
 }
 
@@ -105,7 +105,7 @@ test('recusa ativação para sessão ausente, não pertencente ou com identidade
 });
 
 test('recusa linha não conectada, status diferente de WORKING e perfil pausado',async()=>{
-  const noConnection=fixture({master:true,connectedLine:null});
+  const noConnection=fixture({master:true,connectedLine:null,approvalNumberId:'forp_02'});
   await assert.rejects(noConnection.manager.setAutomation('forp_02',true,'forp_02'),{status:409});
   const profilePaused=fixture({master:true,profileEnabled:false});
   await assert.rejects(profilePaused.manager.setAutomation('forp_01',true,'forp_01'),{status:409});
