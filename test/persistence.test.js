@@ -25,6 +25,7 @@ test('migration 006 atualiza o fluxo para atendimento na mesma conversa sem reap
  assert.match(all,/connection_enabled, automation_enabled, status/);
  assert.match(all,/010_single_line_pilot|connect_waha_single_active_pilot/);
  assert.match(all,/011_pilot_authorizations|connect_pilot_authorizations/);
+ assert.match(all,/012_waha_session_monitoring|connect_waha_session_events/);
  assert.match(all,/false, false, 'NOT_CONFIGURED'/);
  assert.match(all,/Você continuará nesta mesma conversa/);
  assert.match(all,/UPDATE connect_branches SET destination_phone = NULL/);

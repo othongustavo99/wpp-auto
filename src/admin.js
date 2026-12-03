@@ -74,6 +74,15 @@ export function createAdmin({pool,diagnostics,commercial,sessionControl,wahaMult
    try{return send(200,await wahaMultiSessions.setAutomation(numberId,body.enabled,body.confirmation));}
    catch(e){if(e.status)return send(e.status,{error:e.message});return send(502,{error:'Não foi possível alterar o estado do piloto. Confira os logs privados.'});}
   }
+  const pairingCodeMatch=/^\/admin\/api\/waha-numbers\/(forp_01|forp_02|forp_03)\/pairing-code$/.exec(path);
+  if(pairingCodeMatch){
+   if(!wahaMultiSessions||typeof wahaMultiSessions.requestPairingCode!=='function')return send(503,{error:'Código de vinculação indisponível'});
+   if(req.method!=='POST')return send(405,{error:'Método inválido'});
+   const [,numberId]=pairingCodeMatch;
+   const body=await readJson(req);
+   try{return send(200,await wahaMultiSessions.requestPairingCode(numberId,body?.confirmation));}
+   catch(e){if(e.status)return send(e.status,{error:e.message});return send(502,{error:'Não foi possível solicitar o código. Use QR Code como alternativa.'});}
+  }
   const wahaNumberMatch=/^\/admin\/api\/waha-numbers\/(forp_01|forp_02|forp_03)\/(status|connect|disconnect|reconnect|qr)$/.exec(path);
   if(wahaNumberMatch){
    if(!wahaMultiSessions)return send(503,{error:'Gerenciador de sessões indisponível'});

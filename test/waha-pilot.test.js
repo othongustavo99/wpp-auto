@@ -26,6 +26,7 @@ function fixture({master=true, profileEnabled=true, activeLine=null, connectedLi
   const state={rows,sessions,transactions:[],writes:[],approvalNumberId};
   const findRow=id=>rows.find(r=>r.number_id===id);
   const baseQuery=async(sql,params=[])=>{
+    if(sql.includes('FROM connect_waha_session_events'))return {rows:[]};
     if(sql.includes('FROM connect_pilot_authorizations'))return {rows:state.approvalNumberId?[{number_id:state.approvalNumberId,approver_role:'Diretoria FORP',document_date:'2026-12-01',recorded_at:'2026-12-02T12:00:00Z'}]:[]};
     if(sql.includes('WHERE ws.number_id=$1')){
       const row=findRow(params[0]);
@@ -56,7 +57,14 @@ function fixture({master=true, profileEnabled=true, activeLine=null, connectedLi
         const row=findRow(params[0]);if(!row||!row.connection_enabled||row.status!=='WORKING'||row.automation_enabled)return {rowCount:0,rows:[]};
         row.automation_enabled=true;state.writes.push(['enable',params[0]]);return {rowCount:1,rows:[{number_id:row.number_id}]};
       }
-      if(sql.includes('UPDATE connect_waha_sessions')&&sql.includes('automation_enabled=false')){
+      if(sql.includes('UPDATE connect_waha_sessions')&&sql.includes('connect_waha_session_events')){
+      const [id,connectionEnabled,nextStatus,errorCode]=params;const row=findRow(id);if(!row)return {rowCount:0,rows:[]};
+      if(connectionEnabled!==null&&connectionEnabled!==undefined)row.connection_enabled=connectionEnabled;
+      if(nextStatus!==null&&nextStatus!==undefined)row.status=nextStatus;
+      if(connectionEnabled===false||['STOPPED','FAILED','NOT_CONFIGURED'].includes(nextStatus))row.automation_enabled=false;
+      row.last_error_code=errorCode;state.writes.push(['status',id,nextStatus]);return {rowCount:1,rows:[{number_id:id}]};
+    }
+    if(sql.includes('UPDATE connect_waha_sessions')&&sql.includes('automation_enabled=false')){
         const row=findRow(params[0]);if(!row)return {rowCount:0};
         row.connection_enabled=params[1]??row.connection_enabled;
         row.automation_enabled=false;

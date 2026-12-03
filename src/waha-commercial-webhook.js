@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { forpWahaSessionDefinitions, getWahaSessionConfig } from './waha-registry.js';
+import {updateWahaSessionState} from './waha-session-history.js';
 
 const OWNER = '40hz-connect-forp';
 const allowedStatuses = new Set([
@@ -49,16 +50,13 @@ export function createWahaCommercialWebhook({ pool, config, automation, log = co
   }
 
   async function markIdentityMismatch(numberId) {
-    await pool.query(`
-      UPDATE connect_waha_sessions
-      SET connection_enabled=false,
-          automation_enabled=false,
-          status='FAILED',
-          last_status_at=now(),
-          last_error_code='identity_mismatch',
-          updated_at=now()
-      WHERE number_id=$1
-    `, [numberId]);
+    await updateWahaSessionState(pool, {
+      numberId,
+      connectionEnabled: false,
+      status: 'FAILED',
+      errorCode: 'identity_mismatch',
+      source: 'webhook'
+    });
   }
 
   async function recordIncoming(numberId, eventId, messageType, hasMedia) {
@@ -89,16 +87,13 @@ export function createWahaCommercialWebhook({ pool, config, automation, log = co
       return false;
     }
     const shouldDisable = status === 'STOPPED' || status === 'FAILED';
-    await pool.query(`
-      UPDATE connect_waha_sessions
-      SET connection_enabled=CASE WHEN $2 THEN false ELSE connection_enabled END,
-          automation_enabled=CASE WHEN $2 THEN false ELSE automation_enabled END,
-          status=$3,
-          last_status_at=now(),
-          last_error_code=$4,
-          updated_at=now()
-      WHERE number_id=$1
-    `, [numberId, shouldDisable, status, status === 'FAILED' ? 'waha_session_failed' : null]);
+    await updateWahaSessionState(pool, {
+      numberId,
+      connectionEnabled: shouldDisable ? false : null,
+      status,
+      errorCode: status === 'FAILED' ? 'waha_session_failed' : null,
+      source: 'webhook'
+    });
     log(JSON.stringify({ event: 'waha_commercial_session_status', line: numberId, status }));
     return true;
   }

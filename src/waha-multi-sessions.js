@@ -1,5 +1,6 @@
 import {forpWahaSessionDefinitions, listWahaSessionRegistry, getWahaSessionConfig, maskWahaPhone} from './waha-registry.js';
 import {loadProfile} from './profiles.js';
+import {updateWahaSessionState, readWahaSessionHistory} from './waha-session-history.js';
 
 const allowedStatuses = new Set([
   'NOT_CONFIGURED', 'STOPPED', 'STARTING', 'SCAN_QR_CODE', 'WORKING',
@@ -41,6 +42,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
   if (!config?.hookSecret || config.hookSecret.length < 32) throw new Error('Segredo de webhook WAHA inválido');
   const callback = validateWebhookUrl(webhookUrl);
   const locks = new Set();
+  const pairingCodeLastRequestedAt = new Map();
   const pilotMasterEnabled = commercialAutomationEnabled === true;
   // Authorization is recorded in PostgreSQL per commercial line. Only the document
   // reference and approver role are stored; the document/email itself is never uploaded.
@@ -87,19 +89,14 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     return result;
   }
 
-  async function persist(numberId, {connectionEnabled, status, errorCode = null}) {
-    const safeStatus = normalizeStatus(status);
-    const result = await pool.query(`
-      UPDATE connect_waha_sessions
-      SET connection_enabled=$2,
-          automation_enabled=CASE WHEN $2=false OR $3 IN ('STOPPED','FAILED','NOT_CONFIGURED') THEN false ELSE automation_enabled END,
-          status=$3,
-          last_status_at=now(),
-          last_error_code=$4,
-          updated_at=now()
-      WHERE number_id=$1
-    `, [numberId, connectionEnabled === true, safeStatus, safeError(errorCode)]);
-    if (result.rowCount !== 1) throw fail('Cadastro da sessão não encontrado no PostgreSQL.', 404);
+  async function persist(numberId, {connectionEnabled = null, status = null, errorCode = null, source = 'monitor'}, db = pool) {
+    return updateWahaSessionState(db, {
+      numberId,
+      connectionEnabled,
+      status: status === null ? null : normalizeStatus(status),
+      errorCode: safeError(errorCode),
+      source
+    });
   }
 
   async function configFor(numberId, {allowAutomation = false} = {}) {
@@ -120,18 +117,12 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       await connection.query('BEGIN');
       transactionOpen = true;
       await connection.query('SELECT pg_advisory_xact_lock(40400303)');
-      const updated = await connection.query(`
+      await persist(numberId, {connectionEnabled, status, errorCode, source: 'admin'}, connection);
+      await connection.query(`
         UPDATE connect_waha_sessions
-        SET connection_enabled=COALESCE($2,connection_enabled),
-            automation_enabled=false,
-            status=COALESCE($3,status),
-            last_status_at=now(),
-            last_error_code=$4,
-            updated_at=now()
+        SET automation_enabled=false, updated_at=now()
         WHERE number_id=$1
-        RETURNING number_id
-      `, [numberId, connectionEnabled, status, safeError(errorCode)]);
-      if (updated.rowCount !== 1) throw fail('Cadastro da sessão não encontrado.', 404);
+      `, [numberId]);
       await connection.query(`
         UPDATE connect_events
         SET status='expired',recipient=NULL,intent=NULL,finished_at=now()
@@ -193,7 +184,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       errorCode = 'identity_mismatch';
     }
 
-    const connectionEnabled = registry.connectionEnabled === true && ownedByApp && errorCode !== 'identity_mismatch' && status !== 'STOPPED';
+    const connectionEnabled = registry.connectionEnabled === true && ownedByApp && errorCode !== 'identity_mismatch' && !['STOPPED', 'FAILED', 'NOT_CONFIGURED'].includes(status);
     const automationEnabled = registry.automationEnabled === true && connectionEnabled && status === 'WORKING' && identity === 'ok';
     const pilotActiveElsewhere = !!activePilotNumberId && activePilotNumberId !== registry.numberId;
     const approvalReferenceRecorded = !!approval;
@@ -224,6 +215,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       lastErrorCode: errorCode || (status === 'FAILED' ? registry.lastErrorCode : null),
       canConnect,
       canQr,
+      canPairingCode: canQr,
       canDisconnect,
       canReconnect,
       pilotScopeAllowed,
@@ -265,14 +257,22 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
         await persist(definition.numberId, {
           connectionEnabled: result.connectionEnabled,
           status: result.status,
-          errorCode: result.lastErrorCode
+          errorCode: result.lastErrorCode,
+          source: 'monitor'
         });
       } else if (session && !result.owned) {
-        await persist(definition.numberId, {connectionEnabled: false, status: 'FAILED', errorCode: 'session_conflict'});
+        await persist(definition.numberId, {connectionEnabled: false, status: 'FAILED', errorCode: 'session_conflict', source: 'monitor'});
       } else if (!session && row.connectionEnabled) {
-        await persist(definition.numberId, {connectionEnabled: false, status: 'NOT_CONFIGURED', errorCode: 'session_not_found'});
+        await persist(definition.numberId, {connectionEnabled: false, status: 'NOT_CONFIGURED', errorCode: 'session_not_found', source: 'monitor'});
       }
       results.push(result);
+    }
+    const history = await readWahaSessionHistory(pool);
+    for (const result of results) {
+      const statusHistory = history.get(result.numberId) || [];
+      const latest = statusHistory[0] || null;
+      result.statusHistory = statusHistory;
+      result.disconnectionAlert = !!latest && latest.previousStatus === 'WORKING' && ['STOPPED', 'FAILED'].includes(latest.status);
     }
     return results;
   }
@@ -298,7 +298,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       if (existing && !isOwned(existing, numberId)) throw fail('Já existe uma sessão com esse nome que não pertence ao 40Hz Connect. Nenhuma alteração foi feita.');
       if (existing && sessionIdentity(existing, row.expectedNumber) === 'mismatch') {
         await client.stopSession(row.sessionName).catch(() => {});
-        await persist(numberId, {connectionEnabled: false, status: 'FAILED', errorCode: 'identity_mismatch'});
+        await persist(numberId, {connectionEnabled: false, status: 'FAILED', errorCode: 'identity_mismatch', source: 'connect'});
         throw fail('O WhatsApp conectado não corresponde ao número cadastrado. A sessão foi pausada; confira o aparelho antes de tentar novamente.');
       }
       const readiness = await preflight(numberId);
@@ -320,10 +320,10 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       const updated = updatedList.find(item => item?.name === row.sessionName);
       if (updated && sessionIdentity(updated, row.expectedNumber) === 'mismatch') {
         await client.stopSession(row.sessionName).catch(() => {});
-        await persist(numberId, {connectionEnabled: false, status: 'FAILED', errorCode: 'identity_mismatch'});
+        await persist(numberId, {connectionEnabled: false, status: 'FAILED', errorCode: 'identity_mismatch', source: 'connect'});
         throw fail('A identidade retornada pelo WAHA não corresponde ao número esperado. A sessão foi pausada.');
       }
-      await persist(numberId, {connectionEnabled: true, status: updated ? normalizeStatus(updated.status) : 'STARTING'});
+      await persist(numberId, {connectionEnabled: true, status: updated ? normalizeStatus(updated.status) : 'STARTING', source: 'connect'});
       return current(numberId);
     });
   }
@@ -338,7 +338,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       const stored = await getWahaSessionConfig(pool, numberId);
       if (stored.automationEnabled) await pauseAutomation(numberId, {connectionEnabled: false, status: existing ? 'STOPPED' : 'NOT_CONFIGURED'});
       if (existing && existing.status !== 'STOPPED') await client.stopSession(definition.sessionName);
-      await persist(numberId, {connectionEnabled: false, status: existing ? 'STOPPED' : 'NOT_CONFIGURED'});
+      await persist(numberId, {connectionEnabled: false, status: existing ? 'STOPPED' : 'NOT_CONFIGURED', source: 'admin'});
       // Deliberately do not call logout: credentials remain in the persistent WAHA volume.
       return current(numberId);
     });
@@ -357,7 +357,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       if (!existing || !isOwned(existing, numberId)) throw fail('Sessão ainda não criada pelo 40Hz Connect. Use Conectar primeiro.');
       if (sessionIdentity(existing, row.expectedNumber) === 'mismatch') {
         await client.stopSession(row.sessionName).catch(() => {});
-        await persist(numberId, {connectionEnabled: false, status: 'FAILED', errorCode: 'identity_mismatch'});
+        await persist(numberId, {connectionEnabled: false, status: 'FAILED', errorCode: 'identity_mismatch', source: 'reconnect'});
         throw fail('Identidade incorreta. A sessão foi pausada e não será reconectada.');
       }
       if (['STARTING', 'SCAN_QR_CODE'].includes(existing.status)) throw fail('A sessão ainda está iniciando ou aguarda QR. Atualize o estado antes de reconectar.');
@@ -369,7 +369,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       await client.startSession(row.sessionName);
       const updatedList = await getSessionList();
       const updated = updatedList.find(item => item?.name === row.sessionName);
-      await persist(numberId, {connectionEnabled: true, status: updated ? normalizeStatus(updated.status) : 'STARTING'});
+      await persist(numberId, {connectionEnabled: true, status: updated ? normalizeStatus(updated.status) : 'STARTING', source: 'reconnect'});
       return current(numberId);
     });
   }
@@ -436,6 +436,46 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
         throw error;
       } finally { connection.release(); }
       return current(numberId);
+    });
+  }
+
+  async function requestPairingCode(numberId, confirmation) {
+    assertFirstPilotLine(numberId, 'solicitar código de vinculação');
+    if (confirmation !== numberId) throw fail('Confirme o identificador exato da linha antes de solicitar o código.', 400);
+    return exclusive(numberId, async () => {
+      const row = await configFor(numberId);
+      await assertConfigured(numberId);
+      if (!(await hasApprovalFor(numberId))) throw fail('Código de vinculação bloqueado: a autorização escrita desta linha não está ativa.', 423);
+      if (config.enabled || pilotMasterEnabled) throw fail('Mantenha os interruptores mestres desligados durante o pareamento.', 423);
+      if (!row.connectionEnabled) throw fail('Crie/inicie primeiro a sessão e aguarde SCAN_QR_CODE antes de solicitar o código.', 409);
+      if (typeof client.requestPairingCode !== 'function') throw fail('Esta versão do cliente WAHA não oferece código de vinculação. Use QR Code como alternativa.', 501);
+      await assertNoOtherCommercialSession(numberId);
+      const sessions = await getSessionList();
+      const existing = sessions.find(item => item?.name === row.sessionName);
+      if (!existing || !isOwned(existing, numberId) || existing.status !== 'SCAN_QR_CODE') {
+        throw fail('Código indisponível. A sessão precisa pertencer ao 40Hz Connect e estar em SCAN_QR_CODE.', 409);
+      }
+      if (sessionIdentity(existing, row.expectedNumber) === 'mismatch') {
+        await client.stopSession(row.sessionName).catch(() => {});
+        await persist(numberId, {connectionEnabled: false, status: 'FAILED', errorCode: 'identity_mismatch', source: 'pairing'});
+        throw fail('O número esperado diverge da sessão. Ela foi pausada; confira o aparelho oficial antes de tentar novamente.', 409);
+      }
+      const now = Date.now();
+      const last = pairingCodeLastRequestedAt.get(numberId) || 0;
+      if (now - last < 30000) throw fail('Aguarde 30 segundos antes de solicitar outro código de vinculação.', 429);
+      pairingCodeLastRequestedAt.set(numberId, now);
+      let result;
+      try {
+        result = await client.requestPairingCode(row.sessionName, row.expectedNumber);
+      } catch {
+        throw fail('O WAHA não conseguiu gerar o código de vinculação. Aguarde ou use o QR Code como alternativa.', 502);
+      }
+      const code = typeof result?.code === 'string' ? result.code.trim().toUpperCase() : '';
+      if (!/^[A-Z0-9]{4,8}(?:-[A-Z0-9]{4,8})?$/.test(code) || code.length > 20) {
+        throw fail('O WAHA retornou um código inválido. Use o QR Code como alternativa.', 502);
+      }
+      // Pairing codes are returned once to the authenticated admin and are never logged or persisted.
+      return {numberId, sessionName: row.sessionName, code};
     });
   }
 
@@ -628,11 +668,13 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
 
   return {
     list: refreshAll,
+    monitor: refreshAll,
     status: current,
     connect,
     disconnect,
     reconnect,
     qr,
+    requestPairingCode,
     preflight,
     recordAuthorization,
     revokeAuthorization,

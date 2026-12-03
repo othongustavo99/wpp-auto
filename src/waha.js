@@ -105,7 +105,11 @@ export function createWahaClient({base,key,session=SESSION,expected,recipients=[
  const stopSession=name=>request(sessionPath(name)+'/stop',{});
  const logoutSession=name=>request(sessionPath(name)+'/logout',{});
  const getQR=name=>request('/api/'+encodeURIComponent(name)+'/auth/qr?format=image');
- return {list,own,ping,health,serverVersion,serverStatus,serverEnvironment,checkIdentity,send,sendToSession,matchRecipient,remember,createSession,updateSession,startSession,stopSession,logoutSession,getQR};
+ const requestPairingCode=(name,phoneNumber)=>{
+  if(typeof name!=='string'||!/^[a-z0-9_]{3,64}$/.test(name)||typeof phoneNumber!=='string'||!/^[0-9]{8,15}$/.test(phoneNumber))throw Error('WAHA pairing input invalid');
+  return request('/api/'+encodeURIComponent(name)+'/auth/request-code',{phoneNumber});
+ };
+ return {list,own,ping,health,serverVersion,serverStatus,serverEnvironment,checkIdentity,send,sendToSession,matchRecipient,remember,createSession,updateSession,startSession,stopSession,logoutSession,getQR,requestPairingCode};
 }
 export function formatPayload(payload){
  if(payload?.type==='text'&&typeof payload.text?.body==='string')return payload.text.body;

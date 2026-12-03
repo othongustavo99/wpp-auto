@@ -30,25 +30,27 @@ function fixture(override = {}) {
   }));
   const sessions = new Map();
   const calls = [];
-  const pool = {
-    query: async (sql, params = []) => {
+  const handleQuery = async (sql, params = []) => {
       if (sql.includes('FROM connect_pilot_authorizations')) return {rows:[{number_id:approvalNumberId,approver_role:'Diretoria FORP',document_date:'2026-12-01',recorded_at:'2026-12-02T12:00:00Z'}]};
+      if (sql.includes('FROM connect_waha_session_events')) return {rows:[]};
+      if (sql.includes('pg_advisory_lock') || sql.includes('pg_advisory_xact_lock') || sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK' || sql.includes('pg_advisory_unlock')) return {rows:[],rowCount:1};
+      if (sql.includes('UPDATE connect_events')) return {rows:[],rowCount:1};
       if (sql.includes('WHERE ws.number_id=$1')) return {rows: rows.filter(row => row.number_id === params[0])};
       if (sql.includes('SELECT ws.number_id')) return {rows};
       if (sql.includes('UPDATE connect_waha_sessions')) {
         const row = rows.find(item => item.number_id === params[0]);
         if (!row) return {rowCount: 0};
-        row.connection_enabled = params[1];
+        if (params[1] !== null && params[1] !== undefined) row.connection_enabled = params[1];
         // The manager query writes automation_enabled=false as a SQL literal.
         row.automation_enabled = false;
-        row.status = params[2];
+        if (params[2] !== null && params[2] !== undefined) row.status = params[2];
         row.last_error_code = params[3];
         row.last_status_at = new Date().toISOString();
-        return {rowCount: 1};
+        return {rowCount: 1,rows:[{number_id:row.number_id}]};
       }
       throw Error('SQL inesperado: ' + sql);
-    }
   };
+  const pool = {query:handleQuery,connect:async()=>({query:handleQuery,release:()=>{}})};
   const client = {
     list: async () => [...sessions.values()].map(value => structuredClone(value)),
     createSession: async body => {
@@ -69,7 +71,8 @@ function fixture(override = {}) {
       calls.push(['stop', name]);
       sessions.get(name).status = 'STOPPED';
     },
-    getQR: async name => { calls.push(['qr', name]); return {mimetype: 'image/png', data: png}; }
+    getQR: async name => { calls.push(['qr', name]); return {mimetype: 'image/png', data: png}; },
+    requestPairingCode: async (name, phoneNumber) => { calls.push(['pairing-code', name, phoneNumber]); return {code:'ABCD-EFGH'}; }
   };
   const config = {enabled: false, hookSecret, base: 'http://waha.railway.internal:3000', ...configOverrides};
   Object.assign(client, {
@@ -92,6 +95,8 @@ test('lista as três linhas sem revelar telefone integral e sem criar sessões a
   assert.ok(!JSON.stringify(result).includes('5511914622444'));
   assert.equal(f.calls.length, 0);
   assert.equal(f.sessions.size, 0);
+  assert.deepEqual(result[0].statusHistory, []);
+  assert.equal(result[0].disconnectionAlert, false);
 });
 
 test('conectar cria apenas a sessão escolhida, configura webhook HMAC e mantém automação desligada', async () => {
@@ -142,6 +147,27 @@ test('QR só é entregue para Bragança, sessão própria em SCAN_QR_CODE e PNG 
   f.sessions.get('forp_braganca').status = 'WORKING';
   f.sessions.get('forp_braganca').me = {id: '5511914622444@c.us'};
   await assert.rejects(f.manager.qr('forp_01'), {status: 409});
+});
+
+test('código de vinculação usa endpoint WAHA apenas para sessão própria em SCAN_QR_CODE', async () => {
+  const f = fixture();
+  await f.manager.connect('forp_01');
+  const result = await f.manager.requestPairingCode('forp_01', 'forp_01');
+  assert.deepEqual(result, {numberId:'forp_01',sessionName:'forp_braganca',code:'ABCD-EFGH'});
+  assert.deepEqual(f.calls.find(call => call[0] === 'pairing-code'), ['pairing-code','forp_braganca','5511914622444']);
+  assert.equal(JSON.stringify(result).includes('5511914622444'), false);
+  await assert.rejects(f.manager.requestPairingCode('forp_01', 'forp_01'), {status:429});
+});
+
+test('código de vinculação bloqueia outras linhas, confirmação incorreta e estado diferente de SCAN_QR_CODE', async () => {
+  const f = fixture();
+  await assert.rejects(f.manager.requestPairingCode('forp_02','forp_02'), {status:423});
+  await f.manager.connect('forp_01');
+  await assert.rejects(f.manager.requestPairingCode('forp_01','forp_02'), {status:400});
+  f.sessions.get('forp_braganca').status='WORKING';
+  f.sessions.get('forp_braganca').me={id:'5511914622444@c.us'};
+  await assert.rejects(f.manager.requestPairingCode('forp_01','forp_01'), {status:409});
+  assert.equal(f.calls.some(call=>call[0]==='pairing-code'),false);
 });
 
 test('confirma identidade exata e pausa Bragança sem apagar autenticação', async () => {
@@ -231,7 +257,8 @@ test('rotas multi-sessão exigem login e CSRF nas operações de alteração', a
     connect: async id => { calls.push(['connect', id]); return {numberId: id, status: 'SCAN_QR_CODE'}; },
     disconnect: async id => ({numberId: id, status: 'STOPPED'}),
     reconnect: async id => ({numberId: id, status: 'STARTING'}),
-    qr: async id => ({mimetype: 'image/png', data: png})
+    qr: async id => ({mimetype: 'image/png', data: png}),
+    requestPairingCode: async (id, confirmation) => { calls.push(['pairing-code', id, confirmation]); return {numberId:id,sessionName:'forp_braganca',code:'ABCD-EFGH'}; }
   };
   const admin = createAdmin({pool: {}, password, appSecret: 'secret', wahaMultiSessions: manager});
   const server = createApp({waha: {}, admin, log: () => {}});
@@ -252,6 +279,11 @@ test('rotas multi-sessão exigem login e CSRF nas operações de alteração', a
     assert.equal(qr.status, 200);
     assert.equal(qr.headers.get('cache-control'), 'no-store');
     assert.equal((await qr.json()).data, png);
+    const pairingPath=base+'waha-numbers/forp_01/pairing-code';
+    assert.equal((await fetch(pairingPath,{method:'POST',headers:{cookie,'Content-Type':'application/json'},body:JSON.stringify({confirmation:'forp_01'})})).status,403);
+    const pairing=await fetch(pairingPath,{method:'POST',headers:{cookie,'X-Connect-Admin':'1','Content-Type':'application/json'},body:JSON.stringify({confirmation:'forp_01'})});
+    assert.equal(pairing.status,200);assert.equal(pairing.headers.get('cache-control'),'no-store');assert.equal((await pairing.json()).code,'ABCD-EFGH');
+    assert.deepEqual(calls.at(-1),['pairing-code','forp_01','forp_01']);
     assert.equal((await fetch(base + 'waha-numbers/forp_99/connect', {method: 'POST', headers: {cookie, 'X-Connect-Admin': '1'}})).status, 404);
   } finally {
     await new Promise(resolve => server.close(resolve));

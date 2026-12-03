@@ -37,18 +37,16 @@ function fixture({connectionEnabled = true, automationEnabled = false, status = 
       diagnostics.push({ key, scope });
       return { rowCount: 1 };
     }
-    if (sql.includes("SET connection_enabled=false") && sql.includes("status='FAILED'")) {
-      updates.push({ kind: 'identity_mismatch', numberId: args[0] });
-      const row = rows.get(args[0]);
-      if (row) Object.assign(row, { connection_enabled: false, automation_enabled: false, status: 'FAILED' });
-      return { rowCount: 1 };
-    }
-    if (sql.includes('UPDATE connect_waha_sessions') && sql.includes('SET connection_enabled=CASE')) {
-      const [numberId, disable, nextStatus] = args;
-      updates.push({ kind: 'status', numberId, disable, status: nextStatus });
+    if (sql.includes('UPDATE connect_waha_sessions') && sql.includes('connect_waha_session_events')) {
+      const [numberId, connectionEnabled, nextStatus, errorCode, source] = args;
+      updates.push({ kind: nextStatus === 'FAILED' && errorCode === 'identity_mismatch' ? 'identity_mismatch' : 'status', numberId, disable: connectionEnabled === false, status: nextStatus, source });
       const row = rows.get(numberId);
-      if (row) Object.assign(row, { connection_enabled: disable ? false : row.connection_enabled, automation_enabled: disable ? false : row.automation_enabled, status: nextStatus });
-      return { rowCount: 1 };
+      if (row) Object.assign(row, {
+        connection_enabled: connectionEnabled === false ? false : row.connection_enabled,
+        automation_enabled: connectionEnabled === false || ['STOPPED','FAILED','NOT_CONFIGURED'].includes(nextStatus) ? false : row.automation_enabled,
+        status: nextStatus ?? row.status
+      });
+      return { rowCount: 1, rows: [{number_id:numberId}] };
     }
     throw new Error(`Unexpected SQL in test: ${sql.slice(0, 80)}`);
   }};
@@ -204,7 +202,7 @@ function makePoolForReceiver(f) {
   return {query:async(sql,args=[])=>{
     if(sql.includes('FROM connect_waha_sessions ws')){const row=rows.get(args[0]);return {rows:row?[row]:[]};}
     if(sql.includes('INSERT INTO connect_diagnostics'))return {rowCount:1};
-    if(sql.includes('UPDATE connect_waha_sessions'))return {rowCount:1};
+    if(sql.includes('UPDATE connect_waha_sessions') && sql.includes('connect_waha_session_events'))return {rowCount:1,rows:[{number_id:args[0]}]};
     throw new Error('Unexpected SQL in receiver injection test');
   }};
 }
