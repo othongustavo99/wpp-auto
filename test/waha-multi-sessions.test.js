@@ -37,17 +37,23 @@ function fixture(override = {}) {
       if (sql.includes('FROM connect_waha_session_events')) return {rows:[]};
       if (sql.includes('pg_advisory_lock') || sql.includes('pg_advisory_xact_lock') || sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK' || sql.includes('pg_advisory_unlock')) return {rows:[],rowCount:1};
       if (sql.includes('UPDATE connect_events')) return {rows:[],rowCount:1};
+      if (sql.includes('WITH previous AS MATERIALIZED')) {
+        const row = rows.find(item => item.number_id === params[0]);
+        if (!row) return {rowCount: 0, rows: []};
+        if (params[1] !== null && params[1] !== undefined) row.connection_enabled = params[1];
+        if (params[2] !== null && params[2] !== undefined) row.status = params[2];
+        if (params[1] === false || ['STOPPED', 'FAILED', 'NOT_CONFIGURED'].includes(params[2])) row.automation_enabled = false;
+        row.last_error_code = params[3];
+        row.last_status_at = new Date().toISOString();
+        return {rowCount: 1, rows: [{number_id: row.number_id}]};
+      }
       if (sql.includes('WHERE ws.number_id=$1')) return {rows: rows.filter(row => row.number_id === params[0])};
       if (sql.includes('SELECT ws.number_id')) return {rows};
       if (sql.includes('UPDATE connect_waha_sessions')) {
         const row = rows.find(item => item.number_id === params[0]);
         if (!row) return {rowCount: 0};
-        if (params[1] !== null && params[1] !== undefined) row.connection_enabled = params[1];
-        // The manager query writes automation_enabled=false as a SQL literal.
+        // pauseAutomation uses this second statement only to force automation_enabled=false.
         row.automation_enabled = false;
-        if (params[2] !== null && params[2] !== undefined) row.status = params[2];
-        row.last_error_code = params[3];
-        row.last_status_at = new Date().toISOString();
         return {rowCount: 1,rows:[{number_id:row.number_id}]};
       }
       throw Error('SQL inesperado: ' + sql);
@@ -421,4 +427,58 @@ test('desconexão manual sempre expira fila sob lock e preserva autenticação W
   assert.ok(f.dbCalls.some(call => call.sql.includes('pg_advisory_lock(40400302)')));
   assert.ok(f.dbCalls.some(call => call.sql.includes("UPDATE connect_events") && call.sql.includes("status='expired'")));
   assert.ok(!f.calls.some(call => call[0] === 'logout'));
+});
+
+
+test('reconciliação de inicialização confirma as três linhas sem iniciar sessões paradas', async () => {
+  const f = fixture({approvalNumberIds: []});
+  for (const numberId of ['forp_01', 'forp_02', 'forp_03']) await f.manager.connect(numberId);
+  const beforeStarts = f.calls.filter(call => call[0] === 'start').length;
+  const lines = await f.manager.reconcileAtStartup();
+  assert.equal(lines.length, 3);
+  assert.deepEqual(lines.map(line => line.numberId), ['forp_01', 'forp_02', 'forp_03']);
+  assert.ok(lines.every(line => line.status === 'STOPPED' && line.connectionEnabled === false && line.automationEnabled === false));
+  assert.equal(f.calls.filter(call => call[0] === 'start').length, beforeStarts);
+});
+
+test('reconciliação de inicialização falha fechada quando WAHA não responde', async () => {
+  const f = fixture();
+  f.client.list = async () => { throw Error('WAHA offline'); };
+  await assert.rejects(f.manager.reconcileAtStartup(), /WAHA offline/);
+});
+
+test('sessão preparada que desapareceu do WAHA volta a NOT_CONFIGURED e expira fila residual', async () => {
+  const f = fixture({approvalNumberIds: []});
+  await f.manager.connect('forp_01');
+  f.sessions.delete('forp_braganca');
+  const lines = await f.manager.monitor();
+  const line = lines.find(item => item.numberId === 'forp_01');
+  assert.equal(line.exists, false);
+  assert.equal(line.status, 'NOT_CONFIGURED');
+  assert.equal(line.pairingPrepared, false);
+  assert.equal(f.rows[0].status, 'NOT_CONFIGURED');
+  assert.equal(f.rows[0].connection_enabled, false);
+  assert.equal(f.rows[0].automation_enabled, false);
+  assert.ok(f.dbCalls.some(call => call.sql.includes("UPDATE connect_events") && call.sql.includes("status='expired'")));
+});
+
+test('monitor para sessão ativa sem autorização e exige pareamento administrativo', async () => {
+  const f = fixture({approvalNumberIds: []});
+  const definition = forpWahaSessionDefinitions[0];
+  f.sessions.set(definition.sessionName, {
+    name: definition.sessionName,
+    status: 'WORKING',
+    me: {id: definition.expectedNumber + '@c.us'},
+    config: {metadata: {'connect.owner': '40hz-connect-forp', 'connect.number_id': definition.numberId}}
+  });
+  const lines = await f.manager.monitor();
+  const line = lines.find(item => item.numberId === definition.numberId);
+  assert.equal(f.sessions.get(definition.sessionName).status, 'STOPPED');
+  assert.equal(line.status, 'STOPPED');
+  assert.equal(line.connectionEnabled, false);
+  assert.equal(line.automationEnabled, false);
+  assert.equal(line.canConnect, false);
+  assert.equal(f.rows[0].last_error_code, 'authorization_missing');
+  assert.ok(f.calls.some(call => call[0] === 'stop' && call[1] === definition.sessionName));
+  assert.ok(f.dbCalls.some(call => call.sql.includes("UPDATE connect_events") && call.sql.includes("status='expired'")));
 });

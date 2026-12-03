@@ -91,6 +91,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const sessionControl=createSessionControl({client,config,webhookUrl:env.WAHA_WEBHOOK_URL||undefined});
   const commercialPilotMasterEnabled=env.FORP_WAHA_AUTOMATION_ENABLED==='true';
   const wahaMultiSessions=createWahaMultiSessionManager({pool,client,config,webhookUrl:env.WAHA_WEBHOOK_URL||undefined,commercialAutomationEnabled:commercialPilotMasterEnabled});
+  // Reconcile WAHA's real session state before any queue worker can claim work.
+  // A failed WAHA read aborts startup; it must not leave a 30-second window in
+  // which stale database state could be treated as a healthy connected line.
+  const startupSessions=await wahaMultiSessions.reconcileAtStartup();
+  console.log(JSON.stringify({event:'waha_startup_reconciled',lineCount:startupSessions.length,lines:startupSessions.map(line=>({line:line.numberId,status:line.status,identity:line.identity,connectionEnabled:line.connectionEnabled,automationEnabled:line.automationEnabled}))}));
   const commercialAutomation=createWahaCommercialAutomation({
     pool, client, secret:config.secret,
     globalEnabled:commercialPilotMasterEnabled,

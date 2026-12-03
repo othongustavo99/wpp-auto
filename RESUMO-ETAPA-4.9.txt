@@ -1,0 +1,14 @@
+40Hz Connect — Etapa 4.9
+Reconciliação segura de sessões e estabilidade após reinicialização
+
+- Reconcilia as três linhas WAHA no startup antes dos workers e do HTTP.
+- Falha fechada se não conseguir ler/reconciliar o estado real do WAHA.
+- Pausa sessões ativas sem autorização ou sem conexão administrativa armada.
+- Expira eventos pending/processing sob lock do worker antes da retomada futura.
+- Corrige para NOT_CONFIGURED sessões preparadas que desapareceram do WAHA.
+- Evita corrida entre refresh/monitor e ação administrativa por linha.
+- Preflight bloqueia reinício geral ou início forçado de sessão comercial.
+- Mantém flags de automação desligadas; sem pareamento ou envio nesta etapa.
+
+Testes: 159 no total; 158 aprovados; 0 falhas; 1 ignorado (PostgreSQL real de testes não configurado).
+Sem migração SQL e sem novas dependências.

@@ -213,7 +213,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       connectionEnabled,
       automationEnabled,
       lastStatusAt: registry.lastStatusAt,
-      lastErrorCode: errorCode || (status === 'FAILED' ? registry.lastErrorCode : null),
+      lastErrorCode: errorCode || registry.lastErrorCode || null,
       canConnect,
       canQr,
       canPairingCode: canQr,
@@ -253,29 +253,83 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
         const candidateSession = byName.get(candidate.sessionName);
         return !!candidateSession && !isOwned(candidateSession, candidate.numberId);
       });
-      const result = publicState(row, session, definition, activePilotNumberId, approvals.get(definition.numberId) || null, isolationConflict?.numberId ?? null);
+      const approval = approvals.get(definition.numberId) || null;
+      const result = publicState(row, session, definition, activePilotNumberId, approval, isolationConflict?.numberId ?? null);
+      // An admin action already owns this line. Do not race its start/stop sequence
+      // with a dashboard refresh or the periodic monitor.
+      if (locks.has(definition.numberId)) {
+        results.push(result);
+        continue;
+      }
       if (session && result.owned) {
-        const statusNeedsSafePause = result.connectionEnabled !== true
-          && (row.connectionEnabled === true || row.automationEnabled === true);
-        if (statusNeedsSafePause) {
-          // A connection loss must wait for the outbound worker lock and expire
-          // queued/claimed work before a later reconnection can resume service.
+        const identityMismatch = result.identity === 'mismatch';
+        const runningWithoutApproval = session.status !== 'STOPPED' && !approval;
+        const runningWithoutArmedConnection = session.status !== 'STOPPED' && row.connectionEnabled !== true;
+        if (identityMismatch) {
           await pauseAutomation(definition.numberId, {
             connectionEnabled: false,
-            status: result.status,
-            errorCode: result.lastErrorCode,
+            status: 'FAILED',
+            errorCode: 'identity_mismatch',
             source: 'monitor'
           });
+          if (session.status !== 'STOPPED') await client.stopSession(definition.sessionName).catch(() => {});
+          result.status = 'FAILED';
+          result.lastErrorCode = 'identity_mismatch';
+          result.connectionEnabled = false;
+          result.automationEnabled = false;
+          const effectiveSession = {...session, status: 'FAILED'};
+          const effectiveRow = {...row, connectionEnabled: false, automationEnabled: false, status: 'FAILED', lastErrorCode: 'identity_mismatch'};
+          Object.assign(result, publicState(effectiveRow, effectiveSession, definition, activePilotNumberId, approval, isolationConflict?.numberId ?? null));
+        } else if (runningWithoutApproval || runningWithoutArmedConnection) {
+          const errorCode = runningWithoutApproval ? 'authorization_missing' : 'connection_not_armed';
+          await pauseAutomation(definition.numberId, {
+            connectionEnabled: false,
+            status: 'STOPPED',
+            errorCode,
+            source: 'monitor'
+          });
+          try {
+            if (session.status !== 'STOPPED') await client.stopSession(definition.sessionName);
+            result.status = 'STOPPED';
+            result.lastErrorCode = errorCode;
+          } catch {
+            await persist(definition.numberId, {
+              connectionEnabled: false,
+              status: 'FAILED',
+              errorCode: 'waha_stop_failed',
+              source: 'monitor'
+            });
+            result.status = 'FAILED';
+            result.lastErrorCode = 'waha_stop_failed';
+          }
+          result.connectionEnabled = false;
+          result.automationEnabled = false;
+          const effectiveSession = {...session, status: result.status};
+          const effectiveRow = {...row, connectionEnabled: false, automationEnabled: false, status: result.status, lastErrorCode: errorCode};
+          Object.assign(result, publicState(effectiveRow, effectiveSession, definition, activePilotNumberId, approval, isolationConflict?.numberId ?? null));
         } else {
-          await persist(definition.numberId, {
-            connectionEnabled: result.connectionEnabled,
-            status: result.status,
-            errorCode: result.lastErrorCode,
-            source: 'monitor'
-          });
-        }
-        if (result.identity === 'mismatch' && session.status !== 'STOPPED') {
-          await client.stopSession(definition.sessionName).catch(() => {});
+          const statusNeedsSafePause = result.connectionEnabled !== true
+            && (row.connectionEnabled === true || row.automationEnabled === true);
+          if (statusNeedsSafePause) {
+            // A connection loss must wait for the outbound worker lock and expire
+            // queued/claimed work before a later reconnection can resume service.
+            await pauseAutomation(definition.numberId, {
+              connectionEnabled: false,
+              status: result.status,
+              errorCode: result.lastErrorCode,
+              source: 'monitor'
+            });
+          } else {
+            await persist(definition.numberId, {
+              connectionEnabled: result.connectionEnabled,
+              status: result.status,
+              errorCode: result.lastErrorCode,
+              source: 'monitor'
+            });
+          }
+          if (result.identity === 'mismatch' && session.status !== 'STOPPED') {
+            await client.stopSession(definition.sessionName).catch(() => {});
+          }
         }
       } else if (session && !result.owned) {
         if (row.connectionEnabled === true || row.automationEnabled === true) {
@@ -285,10 +339,17 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
         } else {
           await persist(definition.numberId, {connectionEnabled: false, status: 'FAILED', errorCode: 'session_conflict', source: 'monitor'});
         }
-      } else if (!session && (row.connectionEnabled === true || row.automationEnabled === true)) {
+      } else if (!session && row.configured && (row.status !== 'NOT_CONFIGURED' || row.connectionEnabled === true || row.automationEnabled === true)) {
+        // A previously prepared/connected WAHA session disappeared. Correct the
+        // persisted state and expire any residual queue before it can be reused.
         await pauseAutomation(definition.numberId, {
           connectionEnabled: false, status: 'NOT_CONFIGURED', errorCode: 'session_not_found', source: 'monitor'
         });
+        result.status = 'NOT_CONFIGURED';
+        result.connectionEnabled = false;
+        result.automationEnabled = false;
+        result.pairingPrepared = false;
+        result.lastErrorCode = 'session_not_found';
       }
       results.push(result);
     }
@@ -307,6 +368,18 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     const result = results.find(item => item.numberId === numberId);
     if (!result) throw fail('Número FORP desconhecido.', 404);
     return result;
+  }
+
+  // Called before the HTTP server and queue workers start. If WAHA/PostgreSQL
+  // cannot be reconciled, startup fails closed instead of processing stale work.
+  async function reconcileAtStartup() {
+    const results = await refreshAll();
+    const ids = new Set(results.map(item => item.numberId));
+    if (results.length !== forpWahaSessionDefinitions.length
+      || forpWahaSessionDefinitions.some(definition => !ids.has(definition.numberId))) {
+      throw fail('Não foi possível reconciliar todas as sessões comerciais antes de iniciar os workers.', 503);
+    }
+    return results;
   }
 
   async function connect(numberId) {
@@ -588,6 +661,15 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
 
     const env = environmentRead.value && typeof environmentRead.value === 'object' ? environmentRead.value : {};
     const engine = typeof env.WHATSAPP_DEFAULT_ENGINE === 'string' ? env.WHATSAPP_DEFAULT_ENGINE.toUpperCase() : '';
+    const isEnabledEnv = value => value === true || ['true', '1', 'yes'].includes(String(value ?? '').trim().toLowerCase());
+    // WAHA documents both names in its configuration guidance; reject either
+    // spelling when enabled so STOPPED commercial lines cannot be force-started.
+    const restartAllSessions = isEnabledEnv(env.WHATSAPP_RESTART_ALL_SESSIONS)
+      || isEnabledEnv(env.WAHA_RESTART_ALL_SESSIONS);
+    const forcedStartNames = String(env.WHATSAPP_START_SESSION ?? '')
+      .split(/[\s,]+/).map(value => value.trim().toLowerCase()).filter(Boolean);
+    const forcedCommercialStart = forpWahaSessionDefinitions.some(definition => forcedStartNames.includes(definition.sessionName.toLowerCase()));
+    const sessionAutostartSafe = !restartAllSessions && !forcedCommercialStart;
     const storageBackend = env.WHATSAPP_SESSIONS_POSTGRESQL_URL ? 'postgresql' : env.WHATSAPP_SESSIONS_MONGODB_URL ? 'mongodb' : 'local';
     const storagePath = typeof env.WAHA_LOCAL_STORE_BASE_DIR === 'string' ? env.WAHA_LOCAL_STORE_BASE_DIR : '/app/.sessions';
     const health = healthRead.value && typeof healthRead.value === 'object' ? healthRead.value : {};
@@ -601,7 +683,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     })();
     const webhookSecure = typeof config.hookSecret === 'string' && config.hookSecret.length >= 32 && !!callback;
     const apiReady = sessionsRead.ok && pingRead.ok;
-    const infrastructureReady = registry?.configured === true && apiReady && privateApi && engine === 'NOWEB' && storageBackend === 'local' && storagePath === '/app/.sessions' && storageHealthOk && webhookSecure && config.enabled === false;
+    const infrastructureReady = registry?.configured === true && apiReady && privateApi && engine === 'NOWEB' && storageBackend === 'local' && storagePath === '/app/.sessions' && storageHealthOk && webhookSecure && sessionAutostartSafe && config.enabled === false;
     const sessionReady = owned && sessionStatus === 'WORKING' && identity === 'ok' && registry?.connectionEnabled === true;
     const noOtherPilot = !activeElsewhere;
     const technicalReady = infrastructureReady && sessionReady && profileEnabled && noOtherPilot && sessionIsolationReady;
@@ -617,7 +699,8 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       {id: 'api', label: 'API WAHA e conectividade', status: apiReady && privateApi ? 'ok' : 'blocked', detail: apiReady && privateApi ? 'API responde pela rede privada ou HTTPS.' : 'WAHA indisponível ou endereço não privado.'},
       {id: 'server_version', label: 'Versão do WAHA', status: versionRead.ok && typeof versionRead.value?.version === 'string' ? 'ok' : 'pending', detail: versionRead.ok && typeof versionRead.value?.version === 'string' ? 'Versão identificada pela API.' : 'A versão não foi retornada pelo endpoint de diagnóstico.'},
       {id: 'engine', label: 'Motor configurado', status: engine === 'NOWEB' ? 'ok' : 'blocked', detail: engine === 'NOWEB' ? 'NOWEB confirmado.' : 'O motor não foi confirmado como NOWEB.'},
-      {id: 'storage', label: 'Persistência das credenciais', status: storageHealthOk && storageBackend === 'local' && storagePath === '/app/.sessions' ? 'ok' : 'blocked', detail: storageHealthOk && storageBackend === 'local' && storagePath === '/app/.sessions' ? 'Volume local saudável em /app/.sessions.' : 'Não foi possível confirmar o volume local saudável em /app/.sessions.'},
+      {id: 'storage', label: 'Persistência das credenciais', status: storageHealthOk && storageBackend === 'local' && storagePath === '/app/.sessions' ? 'ok' : 'blocked', detail: storageHealthOk && storageBackend === 'local' && storagePath === '/app/.sessions' ? 'Armazenamento local saudável em /app/.sessions. A persistência entre deploys depende do volume Railway montado neste caminho.' : 'Não foi possível confirmar o armazenamento local saudável em /app/.sessions.'},
+      {id: 'session_autostart', label: 'Inicialização automática das sessões paradas', status: sessionAutostartSafe ? 'ok' : 'blocked', detail: sessionAutostartSafe ? 'As variáveis de início forçado não apontam para as linhas comerciais; sessões preparadas permanecem paradas após reinicialização.' : restartAllSessions ? 'WHATSAPP_RESTART_ALL_SESSIONS ou WAHA_RESTART_ALL_SESSIONS está ativa e iniciaria sessões STOPPED. Defina false ou remova a variável no serviço WAHA.' : 'WHATSAPP_START_SESSION inclui uma sessão comercial e iniciaria essa linha no boot. Remova o nome comercial dessa variável no serviço WAHA.'},
       {id: 'webhook', label: 'Webhook assinado', status: webhookSecure ? 'ok' : 'blocked', detail: webhookSecure ? 'Segredo HMAC presente e callback validado.' : 'Configuração HMAC/callback incompleta.'},
       {id: 'session_owner', label: 'Propriedade da sessão', status: !session ? 'pending' : owned ? 'ok' : 'blocked', detail: !session ? 'Sessão comercial ainda não criada.' : owned ? 'Sessão identificada como pertencente ao 40Hz Connect.' : 'Já existe uma sessão com esse nome que não pertence ao 40Hz Connect.'},
       {id: 'session_status', label: 'Estado da sessão', status: sessionStatus === 'WORKING' ? 'ok' : 'pending', detail: sessionStatus === 'WORKING' ? 'WAHA informa WORKING.' : `Estado atual: ${sessionStatus}.`},
@@ -743,6 +826,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
   return {
     list: refreshAll,
     monitor: refreshAll,
+    reconcileAtStartup,
     status: current,
     connect,
     disconnect,

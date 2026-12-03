@@ -10,7 +10,7 @@ const owner='40hz-connect-forp';
 const branches=[['braganca'],['cambui','monte_verde','camanducaia'],['joanopolis']];
 const callback='http://wpp-auto.railway.internal:8080/webhook/waha';
 
-function fixture({approval='',master=false,connected=true,identity='correct',profileEnabled=true,engine='NOWEB',storageStatus='up',healthStatus='ok',apiOnline=true,activeOther=false,testAutomation=false}={}){
+function fixture({approval='',master=false,connected=true,identity='correct',profileEnabled=true,engine='NOWEB',storageStatus='up',healthStatus='ok',apiOnline=true,activeOther=false,testAutomation=false,restartAllSessions=false,startupEnv={}}={}){
   const rows=forpWahaSessionDefinitions.map((d,i)=>({
     number_id:d.numberId,session_name:d.sessionName,expected_number:d.expectedNumber,profile_id:d.profileId,
     connection_enabled:d.numberId==='forp_01'&&connected,automation_enabled:activeOther&&d.numberId==='forp_02',
@@ -19,15 +19,34 @@ function fixture({approval='',master=false,connected=true,identity='correct',pro
     company_id:'forp',company_name:'FORP Segurança & Saúde do Trabalho',branch_ids:branches[i]
   }));
   const state={writes:[],calls:[],approvalRows:approval&&/^[A-Za-z0-9][A-Za-z0-9._/#-]{2,79}$/.test(approval)?[{number_id:'forp_01',approver_role:'Diretoria FORP',document_date:'2026-12-01',recorded_at:'2026-12-02T12:00:00Z'}]:[]};
-  const pool={query:async(sql,params=[])=>{
+  const handleQuery=async(sql,params=[])=>{
     if(sql.includes('FROM connect_pilot_authorizations'))return {rows:state.approvalRows};
     if(sql.includes('WHERE ws.number_id=$1'))return {rows:rows.filter(row=>row.number_id===params[0])};
     if(sql.includes('SELECT ws.number_id'))return {rows};
     if(sql.includes('SELECT p.settings'))return {rows:[{settings:{automationEnabled:profileEnabled},branch_ids:branches[0]}]};
-    if(sql.includes('UPDATE connect_waha_sessions')){state.writes.push(sql.trim());return {rowCount:1,rows:[]};}
+    if(sql.includes('pg_advisory_lock')||sql.includes('pg_advisory_xact_lock')||sql==='BEGIN'||sql==='COMMIT'||sql==='ROLLBACK'||sql.includes('pg_advisory_unlock'))return {rowCount:1,rows:[]};
+    if(sql.includes('UPDATE connect_events')){state.writes.push(sql.trim());return {rowCount:1,rows:[]};}
+    if(sql.includes('WITH previous AS MATERIALIZED')){
+      state.writes.push(sql.trim());
+      const row=rows.find(item=>item.number_id===params[0]);
+      if(!row)return {rowCount:0,rows:[]};
+      if(params[1]!==null&&params[1]!==undefined)row.connection_enabled=params[1];
+      if(params[2]!==null&&params[2]!==undefined)row.status=params[2];
+      if(params[1]===false||['STOPPED','FAILED','NOT_CONFIGURED'].includes(params[2]))row.automation_enabled=false;
+      row.last_error_code=params[3];
+      row.last_status_at=new Date().toISOString();
+      return {rowCount:1,rows:[{number_id:row.number_id}]};
+    }
+    if(sql.includes('UPDATE connect_waha_sessions')){
+      state.writes.push(sql.trim());
+      const row=rows.find(item=>item.number_id===params[0]);
+      if(row)row.automation_enabled=false;
+      return {rowCount:row?1:0,rows:[]};
+    }
     state.writes.push(sql.trim());
     return {rowCount:0,rows:[]};
-  }};
+  };
+  const pool={query:handleQuery,connect:async()=>({query:handleQuery,release(){}})};
   const sessions=[];
   if(connected){
     const d=forpWahaSessionDefinitions[0];
@@ -38,7 +57,7 @@ function fixture({approval='',master=false,connected=true,identity='correct',pro
     ping:async()=>{state.calls.push('ping');if(!apiOnline)throw Error('offline');return {message:'pong'};},
     serverVersion:async()=>({version:'2026.11.1'}),
     health:async()=>({status:healthStatus,info:{'sessionsFiles.space':{status:storageStatus,path:'/app/.sessions',free:1000000000,threshold:100000000}}}),
-    serverEnvironment:async()=>({WHATSAPP_DEFAULT_ENGINE:engine,WAHA_LOCAL_STORE_BASE_DIR:'/app/.sessions'})
+    serverEnvironment:async()=>({WHATSAPP_DEFAULT_ENGINE:engine,WAHA_LOCAL_STORE_BASE_DIR:'/app/.sessions',...startupEnv,...(restartAllSessions?{WHATSAPP_RESTART_ALL_SESSIONS:'true'}:{})})
   };
   const config={enabled:testAutomation,hookSecret,base:'http://waha.railway.internal:3000'};
   const manager=createWahaMultiSessionManager({pool,client,config,commercialAutomationEnabled:master});
@@ -108,6 +127,28 @@ test('WAHA indisponível, engine divergente, volume ruim e perfil pausado são b
     assert.equal(report.technicalReady,false,JSON.stringify(options));
     if(options.profileEnabled===false)assert.ok(report.pending>0,JSON.stringify(options));
     else assert.ok(report.blockers>0,JSON.stringify(options));
+  }
+});
+
+
+test('bloqueia preparação quando WAHA está configurado para iniciar todas as sessões STOPPED no reinício',async()=>{
+  const f=fixture({connected:false,restartAllSessions:true});
+  const report=await f.manager.preflight('forp_01');
+  assert.equal(report.readyToPrepare,false);
+  assert.equal(report.readyToConnect,false);
+  assert.equal(report.checks.find(x=>x.id==='session_autostart').status,'blocked');
+  assert.ok(report.blockers>0);
+});
+
+test('bloqueia inicialização forçada por alias de reinício ou sessão comercial em WHATSAPP_START_SESSION',async()=>{
+  for (const startupEnv of [
+    {WAHA_RESTART_ALL_SESSIONS:'true'},
+    {WHATSAPP_START_SESSION:'forp_braganca,forp_demais'}
+  ]) {
+    const f=fixture({connected:false,startupEnv});
+    const report=await f.manager.preflight('forp_01');
+    assert.equal(report.readyToPrepare,false,JSON.stringify(startupEnv));
+    assert.equal(report.checks.find(x=>x.id==='session_autostart').status,'blocked');
   }
 });
 
