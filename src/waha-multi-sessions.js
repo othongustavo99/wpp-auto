@@ -107,7 +107,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
 
   // Wait for the commercial worker to finish before pausing a line. This avoids
   // a claimed job being sent after the administrator has confirmed the pause.
-  async function pauseAutomation(numberId, {connectionEnabled = null, status = null, errorCode = null} = {}) {
+  async function pauseAutomation(numberId, {connectionEnabled = null, status = null, errorCode = null, source = 'admin'} = {}) {
     const connection = await pool.connect();
     let workerLocked = false;
     let transactionOpen = false;
@@ -117,7 +117,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       await connection.query('BEGIN');
       transactionOpen = true;
       await connection.query('SELECT pg_advisory_xact_lock(40400303)');
-      await persist(numberId, {connectionEnabled, status, errorCode, source: 'admin'}, connection);
+      await persist(numberId, {connectionEnabled, status, errorCode, source}, connection);
       await connection.query(`
         UPDATE connect_waha_sessions
         SET automation_enabled=false, updated_at=now()
@@ -255,19 +255,40 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       });
       const result = publicState(row, session, definition, activePilotNumberId, approvals.get(definition.numberId) || null, isolationConflict?.numberId ?? null);
       if (session && result.owned) {
+        const statusNeedsSafePause = result.connectionEnabled !== true
+          && (row.connectionEnabled === true || row.automationEnabled === true);
+        if (statusNeedsSafePause) {
+          // A connection loss must wait for the outbound worker lock and expire
+          // queued/claimed work before a later reconnection can resume service.
+          await pauseAutomation(definition.numberId, {
+            connectionEnabled: false,
+            status: result.status,
+            errorCode: result.lastErrorCode,
+            source: 'monitor'
+          });
+        } else {
+          await persist(definition.numberId, {
+            connectionEnabled: result.connectionEnabled,
+            status: result.status,
+            errorCode: result.lastErrorCode,
+            source: 'monitor'
+          });
+        }
         if (result.identity === 'mismatch' && session.status !== 'STOPPED') {
           await client.stopSession(definition.sessionName).catch(() => {});
         }
-        await persist(definition.numberId, {
-          connectionEnabled: result.connectionEnabled,
-          status: result.status,
-          errorCode: result.lastErrorCode,
-          source: 'monitor'
-        });
       } else if (session && !result.owned) {
-        await persist(definition.numberId, {connectionEnabled: false, status: 'FAILED', errorCode: 'session_conflict', source: 'monitor'});
-      } else if (!session && row.connectionEnabled) {
-        await persist(definition.numberId, {connectionEnabled: false, status: 'NOT_CONFIGURED', errorCode: 'session_not_found', source: 'monitor'});
+        if (row.connectionEnabled === true || row.automationEnabled === true) {
+          await pauseAutomation(definition.numberId, {
+            connectionEnabled: false, status: 'FAILED', errorCode: 'session_conflict', source: 'monitor'
+          });
+        } else {
+          await persist(definition.numberId, {connectionEnabled: false, status: 'FAILED', errorCode: 'session_conflict', source: 'monitor'});
+        }
+      } else if (!session && (row.connectionEnabled === true || row.automationEnabled === true)) {
+        await pauseAutomation(definition.numberId, {
+          connectionEnabled: false, status: 'NOT_CONFIGURED', errorCode: 'session_not_found', source: 'monitor'
+        });
       }
       results.push(result);
     }
@@ -352,10 +373,13 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       const sessions = await getSessionList();
       const existing = sessions.find(item => item?.name === definition.sessionName);
       if (existing && !isOwned(existing, numberId)) throw fail('A sessão existente não pertence ao 40Hz Connect. Nenhuma alteração foi feita.');
-      const stored = await getWahaSessionConfig(pool, numberId);
-      if (stored.automationEnabled) await pauseAutomation(numberId, {connectionEnabled: false, status: existing ? 'STOPPED' : 'NOT_CONFIGURED'});
+      // Pause and expire queued work before asking WAHA to stop the session.
+      await pauseAutomation(numberId, {
+        connectionEnabled: false,
+        status: existing ? 'STOPPED' : 'NOT_CONFIGURED',
+        source: 'admin'
+      });
       if (existing && existing.status !== 'STOPPED') await client.stopSession(definition.sessionName);
-      await persist(numberId, {connectionEnabled: false, status: existing ? 'STOPPED' : 'NOT_CONFIGURED', source: 'admin'});
       // Deliberately do not call logout: credentials remain in the persistent WAHA volume.
       return current(numberId);
     });
@@ -387,6 +411,39 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       const updated = updatedList.find(item => item?.name === row.sessionName);
       await persist(numberId, {connectionEnabled: true, status: updated ? normalizeStatus(updated.status) : 'STARTING', source: 'reconnect'});
       return current(numberId);
+    });
+  }
+
+  async function handleSessionStatus(numberId, statusValue, identityOk) {
+    if (!forpWahaSessionDefinitions.some(item => item.numberId === numberId)) throw fail('Número FORP desconhecido.', 404);
+    const status = normalizeStatus(statusValue);
+    return exclusive(numberId, async () => {
+      if (status === 'WORKING' && identityOk !== true) {
+        await pauseAutomation(numberId, {
+          connectionEnabled: false,
+          status: 'FAILED',
+          errorCode: 'identity_mismatch',
+          source: 'webhook'
+        });
+        const definition = forpWahaSessionDefinitions.find(item => item.numberId === numberId);
+        const sessions = await getSessionList().catch(() => []);
+        const session = sessions.find(item => item?.name === definition.sessionName);
+        if (session && isOwned(session, numberId) && session.status !== 'STOPPED') {
+          await client.stopSession(definition.sessionName).catch(() => {});
+        }
+        return false;
+      }
+      if (status === 'STOPPED' || status === 'FAILED') {
+        await pauseAutomation(numberId, {
+          connectionEnabled: false,
+          status,
+          errorCode: status === 'FAILED' ? 'waha_session_failed' : null,
+          source: 'webhook'
+        });
+        return true;
+      }
+      await persist(numberId, {status, source: 'webhook'});
+      return true;
     });
   }
 
@@ -692,6 +749,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     reconnect,
     qr,
     requestPairingCode,
+    handleSessionStatus,
     preflight,
     recordAuthorization,
     revokeAuthorization,

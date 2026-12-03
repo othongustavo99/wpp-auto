@@ -1,0 +1,8 @@
+40Hz Connect — Etapa 4.8
+Pausa segura na desconexão WAHA
+
+A desconexão via webhook, monitoramento ou comando manual agora aguarda o lock do worker, desativa a linha e expira mensagens pendentes/em processamento antes que possam ser retomadas em uma reconexão futura. Credenciais são preservadas e nenhuma sessão é iniciada ou pareada por esta etapa.
+
+Validação da base: 153 testes encontrados, 152 aprovados, 0 falhas e 1 ignorado (PostgreSQL isolado não configurado). Sintaxe validada nos arquivos alterados.
+
+Sem migração SQL e sem dependências novas. Manter todas as variáveis mestres de automação em false.

@@ -96,7 +96,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     globalEnabled:commercialPilotMasterEnabled,
     tz:env.TZ||'America/Sao_Paulo'
   });
-  const commercialWaha=createWahaCommercialWebhook({pool,config,automation:commercialAutomation});
+  const commercialWaha=createWahaCommercialWebhook({pool,config,automation:commercialAutomation,onSessionStatus:wahaMultiSessions.handleSessionStatus});
   const admin=env.ADMIN_PASSWORD?createAdmin({pool,diagnostics,sessionControl,wahaMultiSessions,password:env.ADMIN_PASSWORD,appSecret:config.secret,enabled:config.enabled,testProfile}):undefined;
   const server=createApp({waha,commercialWaha,admin,databaseCheck:()=>pool.query('SELECT 1')});
   let ticking=false;const timer=setInterval(async()=>{if(ticking)return;ticking=true;try{await waha.tick();await commercialAutomation.tick();}catch{console.error(JSON.stringify({event:'waha_worker_error'}));}finally{ticking=false;}},1000);

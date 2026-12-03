@@ -30,7 +30,9 @@ function fixture(override = {}) {
   }));
   const sessions = new Map();
   const calls = [];
+  const dbCalls = [];
   const handleQuery = async (sql, params = []) => {
+      dbCalls.push({sql, params});
       if (sql.includes('FROM connect_pilot_authorizations')) return {rows:approvalNumberIds.map(number_id=>({number_id,approver_role:'Diretoria FORP',document_date:'2026-12-01',recorded_at:'2026-12-02T12:00:00Z'}))};
       if (sql.includes('FROM connect_waha_session_events')) return {rows:[]};
       if (sql.includes('pg_advisory_lock') || sql.includes('pg_advisory_xact_lock') || sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK' || sql.includes('pg_advisory_unlock')) return {rows:[],rowCount:1};
@@ -82,7 +84,7 @@ function fixture(override = {}) {
     serverEnvironment: async () => ({WHATSAPP_DEFAULT_ENGINE: 'NOWEB', WAHA_LOCAL_STORE_BASE_DIR: '/app/.sessions'})
   });
   const manager = createWahaMultiSessionManager({pool, client, config, commercialAutomationEnabled: master});
-  return {manager, pool, client, config, rows, sessions, calls};
+  return {manager, pool, client, config, rows, sessions, calls, dbCalls};
 }
 
 test('lista as três linhas sem revelar telefone integral e sem criar sessões automaticamente', async () => {
@@ -339,4 +341,84 @@ test('rotas multi-sessão exigem login e CSRF nas operações de alteração', a
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
+});
+
+
+test('desconexão por webhook pausa com lock do worker e expira fila antes de qualquer retomada', async () => {
+  const f = fixture();
+  const row = f.rows[0];
+  row.connection_enabled = true;
+  row.automation_enabled = true;
+  row.status = 'WORKING';
+
+  const handled = await f.manager.handleSessionStatus('forp_01', 'STOPPED', true);
+
+  assert.equal(handled, true);
+  assert.equal(row.connection_enabled, false);
+  assert.equal(row.automation_enabled, false);
+  assert.equal(row.status, 'STOPPED');
+  assert.ok(f.dbCalls.some(call => call.sql.includes('pg_advisory_lock(40400302)')));
+  assert.ok(f.dbCalls.some(call => call.sql.includes("UPDATE connect_events") && call.sql.includes("status='expired'") && call.sql.includes("('pending','processing')")));
+  assert.ok(f.dbCalls.some(call => call.sql.includes("connect_waha_session_events") && call.params[4] === 'webhook'));
+});
+
+test('identidade divergente em WORKING interrompe a sessão, pausa a linha e expira fila', async () => {
+  const f = fixture();
+  await f.manager.connect('forp_01');
+  const session = f.sessions.get('forp_braganca');
+  session.status = 'WORKING';
+  session.me = {id: '5511888887777@c.us'};
+  f.rows[0].connection_enabled = true;
+  f.rows[0].automation_enabled = true;
+  f.rows[0].status = 'WORKING';
+
+  const accepted = await f.manager.handleSessionStatus('forp_01', 'WORKING', false);
+
+  assert.equal(accepted, false);
+  assert.equal(session.status, 'STOPPED');
+  assert.equal(f.rows[0].connection_enabled, false);
+  assert.equal(f.rows[0].automation_enabled, false);
+  assert.equal(f.rows[0].status, 'FAILED');
+  assert.ok(f.dbCalls.some(call => call.sql.includes("UPDATE connect_events") && call.sql.includes("status='expired'")));
+});
+
+test('monitoramento também expira fila quando detecta sessão desconectada sem webhook', async () => {
+  const f = fixture();
+  await f.manager.connect('forp_01');
+  const session = f.sessions.get('forp_braganca');
+  session.status = 'WORKING';
+  session.me = {id: '5511914622444@c.us'};
+  f.rows[0].connection_enabled = true;
+  f.rows[0].automation_enabled = true;
+  f.rows[0].status = 'WORKING';
+  session.status = 'FAILED';
+
+  const lines = await f.manager.monitor();
+  const braganca = lines.find(item => item.numberId === 'forp_01');
+
+  assert.equal(braganca.status, 'FAILED');
+  assert.equal(f.rows[0].connection_enabled, false);
+  assert.equal(f.rows[0].automation_enabled, false);
+  assert.ok(f.dbCalls.some(call => call.sql.includes("UPDATE connect_events") && call.sql.includes("status='expired'")));
+  assert.ok(f.dbCalls.some(call => call.sql.includes('pg_advisory_lock(40400302)')));
+});
+
+test('desconexão manual sempre expira fila sob lock e preserva autenticação WAHA', async () => {
+  const f = fixture();
+  await f.manager.connect('forp_01');
+  const session = f.sessions.get('forp_braganca');
+  session.status = 'WORKING';
+  session.me = {id: '5511914622444@c.us'};
+  f.rows[0].connection_enabled = true;
+  f.rows[0].automation_enabled = false;
+  f.rows[0].status = 'WORKING';
+
+  const result = await f.manager.disconnect('forp_01');
+
+  assert.equal(result.status, 'STOPPED');
+  assert.equal(result.connectionEnabled, false);
+  assert.equal(f.rows[0].automation_enabled, false);
+  assert.ok(f.dbCalls.some(call => call.sql.includes('pg_advisory_lock(40400302)')));
+  assert.ok(f.dbCalls.some(call => call.sql.includes("UPDATE connect_events") && call.sql.includes("status='expired'")));
+  assert.ok(!f.calls.some(call => call[0] === 'logout'));
 });

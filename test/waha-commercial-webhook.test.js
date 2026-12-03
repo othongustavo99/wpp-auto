@@ -232,3 +232,32 @@ test('WAHA message.any também aceita entrada direta e mensagens fromMe para tak
  assert.equal(await receiver.receive(human),true);
  assert.deepEqual(calls,[['enqueue','forp_01',incoming.payload.id],['human','forp_01','manual-message-any']]);
 });
+
+
+test('status STOPPED/FAILED é delegado ao controle de sessão para pausa segura', async () => {
+  const f = fixture();
+  const handled = [];
+  const receiver = createWahaCommercialWebhook({
+    pool: f.receiverPool ?? makePoolForReceiver(f),
+    config: {secret},
+    onSessionStatus: async (numberId, status, identityOk) => {
+      handled.push({numberId, status, identityOk});
+      return true;
+    },
+    log: raw => f.logs.push(JSON.parse(raw))
+  });
+  const definition = forpWahaSessionDefinitions.find(item => item.numberId === 'forp_01');
+  const stopped = {
+    event: 'session.status', session: definition.sessionName,
+    metadata: {'connect.owner': owner, 'connect.number_id': definition.numberId},
+    me: {id: `${definition.expectedNumber}@c.us`}, payload: {status: 'STOPPED'}
+  };
+  const failed = {...stopped, payload: {status: 'FAILED'}};
+
+  assert.equal(await receiver.receive(stopped), true);
+  assert.equal(await receiver.receive(failed), true);
+  assert.deepEqual(handled, [
+    {numberId: 'forp_01', status: 'STOPPED', identityOk: true},
+    {numberId: 'forp_01', status: 'FAILED', identityOk: true}
+  ]);
+});

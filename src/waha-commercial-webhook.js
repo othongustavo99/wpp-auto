@@ -34,7 +34,7 @@ const safeMessageType = payload => {
  * Commercial events are queued only when both the global and per-line gates
  * are enabled. The test session remains handled by createWahaTransport.
  */
-export function createWahaCommercialWebhook({ pool, config, automation, log = console.log }) {
+export function createWahaCommercialWebhook({ pool, config, automation, onSessionStatus, log = console.log }) {
   if (!pool || typeof pool.query !== 'function') throw new TypeError('PostgreSQL pool inválido');
   if (!config?.secret || config.secret.length < 32) throw new Error('CONNECT_SECRET inválido');
 
@@ -81,6 +81,15 @@ export function createWahaCommercialWebhook({ pool, config, automation, log = co
 
   async function updateSessionStatus(numberId, statusValue, identityOk) {
     const status = allowedStatuses.has(statusValue) ? statusValue : 'UNKNOWN';
+    if (typeof onSessionStatus === 'function') {
+      const accepted = await onSessionStatus(numberId, status, identityOk);
+      if (!accepted && status === 'WORKING') {
+        log(JSON.stringify({ event: 'waha_commercial_session_rejected', line: numberId, reason: 'identity_mismatch' }));
+      } else {
+        log(JSON.stringify({ event: 'waha_commercial_session_status', line: numberId, status }));
+      }
+      return accepted;
+    }
     if (status === 'WORKING' && !identityOk) {
       await markIdentityMismatch(numberId);
       log(JSON.stringify({ event: 'waha_commercial_session_rejected', line: numberId, reason: 'identity_mismatch' }));
