@@ -34,19 +34,39 @@ function normalizeStatus(status) {
   return allowedStatuses.has(status) ? status : 'UNKNOWN';
 }
 
-export function createWahaMultiSessionManager({pool, client, config, webhookUrl = 'http://wpp-auto.railway.internal:8080/webhook/waha', commercialAutomationEnabled = false, pilotApprovalReference = '', pilotApprovalNumberId = ''}) {
+export function createWahaMultiSessionManager({pool, client, config, webhookUrl = 'http://wpp-auto.railway.internal:8080/webhook/waha', commercialAutomationEnabled = false}) {
   if (!pool || typeof pool.query !== 'function') throw new TypeError('PostgreSQL pool inválido');
   if (!client || typeof client.list !== 'function') throw new TypeError('Cliente WAHA inválido');
   if (!config?.hookSecret || config.hookSecret.length < 32) throw new Error('Segredo de webhook WAHA inválido');
   const callback = validateWebhookUrl(webhookUrl);
   const locks = new Set();
   const pilotMasterEnabled = commercialAutomationEnabled === true;
-  // A reference is only a pointer to the written FORP authorization; never store the
-  // authorization document or personal data in Railway variables or application logs.
-  const approvalReferenceValid = typeof pilotApprovalReference === 'string' &&
-    /^[A-Za-z0-9][A-Za-z0-9._/#-]{2,79}$/.test(pilotApprovalReference.trim());
-  const approvalNumberIdValid = forpWahaSessionDefinitions.some(item => item.numberId === pilotApprovalNumberId);
-  const hasApprovalFor = numberId => approvalReferenceValid && approvalNumberIdValid && pilotApprovalNumberId === numberId;
+  // Authorization is recorded in PostgreSQL per commercial line. Only the document
+  // reference and approver role are stored; the document/email itself is never uploaded.
+  async function activeApprovals(db = pool) {
+    const result = await db.query(`
+      SELECT number_id, approver_role, document_date, recorded_at
+      FROM connect_pilot_authorizations
+      WHERE revoked_at IS NULL
+    `);
+    return new Map((result.rows || []).map(row => [row.number_id, row]));
+  }
+  async function hasApprovalFor(numberId, db = pool) {
+    const approvals = await activeApprovals(db);
+    return approvals.has(numberId);
+  }
+  function validApprovalInput({approvalReference, approverRole, documentDate, acknowledged, confirmation}, numberId) {
+    const reference = typeof approvalReference === 'string' ? approvalReference.trim() : '';
+    const role = typeof approverRole === 'string' ? approverRole.trim().replace(/\s+/g, ' ') : '';
+    const date = typeof documentDate === 'string' ? documentDate.trim() : '';
+    if (confirmation !== numberId || acknowledged !== true) throw fail('Confirme expressamente que recebeu a autorização escrita e que ela cobre somente esta linha.', 400);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._/#-]{2,79}$/.test(reference)) throw fail('Informe somente o identificador/protocolo do documento, com 3 a 80 caracteres.', 400);
+    if (!/^[\p{L}\p{N}][\p{L}\p{N} .,'()/&_-]{1,79}$/u.test(role)) throw fail('Informe o cargo ou área responsável pela autorização (2 a 80 caracteres).', 400);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) throw fail('Informe a data real do documento no formato AAAA-MM-DD.', 400);
+    const today = new Date().toISOString().slice(0, 10);
+    if (date > today) throw fail('A data do documento não pode estar no futuro.', 400);
+    return {reference, role, date};
+  }
 
   const sessionConfig = numberId => ({
     metadata: {'connect.owner': owner, 'connect.number_id': numberId},
@@ -135,7 +155,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     return row;
   }
 
-  function publicState(registry, session, definition, activePilotNumberId = null) {
+  function publicState(registry, session, definition, activePilotNumberId = null, approval = null) {
     const exists = !!session;
     const ownedByApp = exists && isOwned(session, definition.numberId);
     const storedStatus = normalizeStatus(registry.status);
@@ -155,7 +175,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     const connectionEnabled = registry.connectionEnabled === true && ownedByApp && errorCode !== 'identity_mismatch' && status !== 'STOPPED';
     const automationEnabled = registry.automationEnabled === true && connectionEnabled && status === 'WORKING' && identity === 'ok';
     const pilotActiveElsewhere = !!activePilotNumberId && activePilotNumberId !== registry.numberId;
-    const approvalReferenceRecorded = hasApprovalFor(registry.numberId);
+    const approvalReferenceRecorded = !!approval;
     const canConnect = approvalReferenceRecorded && registry.configured && !config.enabled && !automationEnabled && (!exists || ownedByApp) && identity !== 'mismatch';
     const canQr = registry.configured && ownedByApp && status === 'SCAN_QR_CODE' && !automationEnabled;
     const canDisconnect = ownedByApp && status !== 'STOPPED';
@@ -185,6 +205,11 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       canReconnect,
       pilotMasterEnabled,
       approvalReferenceRecorded,
+      approvalRecordedAt: approval?.recorded_at ?? null,
+      approvalDocumentDate: approval?.document_date ?? null,
+      approvalAuthorityRole: approval?.approver_role ?? null,
+      canRecordAuthorization: registry.numberId === 'forp_01' && !approvalReferenceRecorded && !pilotMasterEnabled && !config.enabled,
+      canRevokeAuthorization: approvalReferenceRecorded,
       pilotActiveElsewhere,
       activePilotNumberId: pilotActiveElsewhere ? activePilotNumberId : null,
       canEnableAutomation: pilotMasterEnabled && approvalReferenceRecorded && !pilotActiveElsewhere && registry.configured && ownedByApp && identity === 'ok' && status === 'WORKING' && connectionEnabled && !automationEnabled,
@@ -193,7 +218,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
   }
 
   async function refreshAll() {
-    const [registry, sessions] = await Promise.all([listWahaSessionRegistry(pool), getSessionList()]);
+    const [registry, sessions, approvals] = await Promise.all([listWahaSessionRegistry(pool), getSessionList(), activeApprovals()]);
     const byName = new Map(sessions.map(session => [session?.name, session]));
     const activePilotNumberId = registry.find(item => {
       if (item.automationEnabled !== true || item.connectionEnabled !== true) return false;
@@ -205,7 +230,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     for (const definition of forpWahaSessionDefinitions) {
       const row = registry.find(item => item.numberId === definition.numberId);
       const session = byName.get(definition.sessionName) || null;
-      const result = publicState(row, session, definition, activePilotNumberId);
+      const result = publicState(row, session, definition, activePilotNumberId, approvals.get(definition.numberId) || null);
       if (session && result.owned) {
         if (result.identity === 'mismatch' && session.status !== 'STOPPED') {
           await client.stopSession(definition.sessionName).catch(() => {});
@@ -236,7 +261,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     return exclusive(numberId, async () => {
       const row = await configFor(numberId);
       await assertConfigured(numberId);
-      if (!hasApprovalFor(numberId)) throw fail('Conexão comercial bloqueada: registre a referência escrita da FORP e vincule-a a esta linha em FORP_PILOT_APPROVAL_REFERENCE e FORP_PILOT_APPROVAL_NUMBER_ID.', 423);
+      if (!(await hasApprovalFor(numberId))) throw fail('Conexão comercial bloqueada: registre no painel a referência da autorização escrita da FORP para esta linha.', 423);
       if (config.enabled) throw fail('Desative WAHA_AUTOMATION_ENABLED antes de conectar linhas comerciais.');
       const definition = forpWahaSessionDefinitions.find(item => item.numberId === numberId);
       const sessions = await getSessionList();
@@ -323,7 +348,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
         return current(numberId);
       }
 
-      if (!hasApprovalFor(numberId)) throw fail('Piloto comercial bloqueado: registre a referência escrita da FORP e vincule-a a esta linha em FORP_PILOT_APPROVAL_REFERENCE e FORP_PILOT_APPROVAL_NUMBER_ID.', 423);
+      if (!(await hasApprovalFor(numberId))) throw fail('Piloto comercial bloqueado: registre no painel a autorização escrita da FORP para esta linha.', 423);
       if (!pilotMasterEnabled) throw fail('Piloto comercial bloqueado. A variável mestre FORP_WAHA_AUTOMATION_ENABLED permanece desativada.', 423);
       await assertConfigured(numberId);
       const row = await getWahaSessionConfig(pool, numberId);
@@ -383,14 +408,15 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       try { return {ok: true, value: await fn()}; }
       catch { return {ok: false, value: null}; }
     };
-    const [registryRead, sessionsRead, pingRead, versionRead, healthRead, environmentRead, profileRead] = await Promise.all([
+    const [registryRead, sessionsRead, pingRead, versionRead, healthRead, environmentRead, profileRead, approvalsRead] = await Promise.all([
       read(() => listWahaSessionRegistry(pool)),
       read(() => getSessionList()),
       read(typeof client.ping === 'function' ? () => client.ping() : null),
       read(typeof client.serverVersion === 'function' ? () => client.serverVersion() : null),
       read(typeof client.health === 'function' ? () => client.health() : null),
       read(typeof client.serverEnvironment === 'function' ? () => client.serverEnvironment() : null),
-      read(() => loadProfile(pool, definition.profileId))
+      read(() => loadProfile(pool, definition.profileId)),
+      read(() => activeApprovals())
     ]);
 
     const registry = registryRead.ok ? registryRead.value.find(item => item.numberId === numberId) : null;
@@ -421,7 +447,8 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     const sessionReady = owned && sessionStatus === 'WORKING' && identity === 'ok' && registry?.connectionEnabled === true;
     const noOtherPilot = !activeElsewhere;
     const technicalReady = infrastructureReady && sessionReady && profileEnabled && noOtherPilot;
-    const approvalReferenceRecorded = hasApprovalFor(numberId);
+    const approval = approvalsRead.ok ? approvalsRead.value.get(numberId) : null;
+    const approvalReferenceRecorded = !!approval;
     const readyToConnect = infrastructureReady && approvalReferenceRecorded && (!session || owned) && identity !== 'mismatch';
     const readyForActivation = technicalReady && approvalReferenceRecorded && pilotMasterEnabled;
 
@@ -438,7 +465,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       {id: 'connection_flag', label: 'Conexão registrada no sistema', status: registry?.connectionEnabled === true ? 'ok' : 'pending', detail: registry?.connectionEnabled === true ? 'Conexão administrativa habilitada.' : 'Conecte e confirme a sessão antes de ativar o atendimento.'},
       {id: 'profile', label: 'Perfil de atendimento', status: !profileRead.ok ? 'blocked' : profileEnabled ? 'ok' : 'pending', detail: !profileRead.ok ? 'Não foi possível consultar o perfil.' : profileEnabled ? 'Automação do perfil habilitada.' : 'Perfil pausado no painel.'},
       {id: 'single_pilot', label: 'Piloto único', status: noOtherPilot ? 'ok' : 'blocked', detail: noOtherPilot ? 'Nenhuma outra linha está com automação habilitada.' : 'Outra linha comercial já está marcada como piloto.'},
-      {id: 'approval', label: 'Autorização escrita da FORP', status: approvalReferenceRecorded ? 'ok' : 'pending', detail: approvalReferenceRecorded ? 'Referência de autorização registrada na configuração do backend.' : 'Aguardando autorização escrita; registre apenas o identificador do documento/protocolo.'},
+      {id: 'approval', label: 'Autorização escrita da FORP', status: approvalReferenceRecorded ? 'ok' : 'pending', detail: approvalReferenceRecorded ? 'Autorização registrada no PostgreSQL para esta linha; o documento não é armazenado.' : 'Aguardando autorização escrita; registre no painel somente o identificador do documento/protocolo e a área responsável.'},
       {id: 'test_engine', label: 'Automação da sessão de teste', status: config.enabled === false ? 'ok' : 'blocked', detail: config.enabled === false ? 'WAHA_AUTOMATION_ENABLED está desligada.' : 'Desligue a automação da sessão de teste antes do piloto comercial.'},
       {id: 'master', label: 'Interruptor mestre comercial', status: pilotMasterEnabled ? 'ok' : 'pending', detail: pilotMasterEnabled ? 'Interruptor mestre ligado.' : 'Permanece desligado nesta fase de preparação.'}
     ];
@@ -460,9 +487,75 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       pending,
       status: readyForActivation ? 'READY_FOR_ACTIVATION' : blockers > 0 ? 'NOT_READY' : !approvalReferenceRecorded ? 'WAITING_FOR_AUTHORIZATION' : technicalReady ? 'WAITING_FOR_MASTER' : readyToConnect ? 'READY_TO_CONNECT' : 'NOT_READY',
       approvalReferenceRecorded,
+      approvalDocumentDate: approval?.document_date ?? null,
+      approvalAuthorityRole: approval?.approver_role ?? null,
       pilotMasterEnabled,
       checks
     };
+  }
+
+  async function recordAuthorization(numberId, input = {}) {
+    if (!forpWahaSessionDefinitions.some(item => item.numberId === numberId)) throw fail('Número FORP desconhecido.', 404);
+    if (numberId !== 'forp_01') throw fail('Nesta fase, somente Bragança Paulista pode receber a autorização do primeiro piloto.', 423);
+    if (pilotMasterEnabled || config.enabled) throw fail('Desligue os interruptores mestres antes de registrar a autorização do piloto.', 423);
+    await assertConfigured(numberId);
+    const values = validApprovalInput(input, numberId);
+    try {
+      const result = await pool.query(`
+        INSERT INTO connect_pilot_authorizations(number_id, approval_reference, approver_role, document_date, recorded_by)
+        VALUES($1,$2,$3,$4::date,'admin')
+        RETURNING recorded_at, document_date, approver_role
+      `, [numberId, values.reference, values.role, values.date]);
+      const row = result.rows?.[0];
+      if (!row) throw fail('Não foi possível registrar a autorização.', 500);
+      return {numberId, approvalReferenceRecorded: true, recordedAt: row.recorded_at, documentDate: row.document_date, approverRole: row.approver_role};
+    } catch (error) {
+      if (error?.code === '23505') throw fail('Já existe uma autorização ativa para esta linha. Revogue-a antes de registrar outra.', 409);
+      throw error;
+    }
+  }
+
+  async function revokeAuthorization(numberId, {reason, confirmation} = {}) {
+    if (!forpWahaSessionDefinitions.some(item => item.numberId === numberId)) throw fail('Número FORP desconhecido.', 404);
+    if (confirmation !== numberId) throw fail('Confirmação da linha inválida.', 400);
+    const safeReason = typeof reason === 'string' ? reason.trim().replace(/\s+/g, ' ') : '';
+    if (safeReason.length < 5 || safeReason.length > 240) throw fail('Informe um motivo de revogação entre 5 e 240 caracteres.', 400);
+    const connection = await pool.connect();
+    let workerLocked = false;
+    let transactionOpen = false;
+    try {
+      await connection.query('SELECT pg_advisory_lock(40400302)');
+      workerLocked = true;
+      await connection.query('BEGIN');
+      transactionOpen = true;
+      await connection.query('SELECT pg_advisory_xact_lock(40400303)');
+      const updated = await connection.query(`
+        UPDATE connect_pilot_authorizations
+        SET revoked_at=now(), revoked_reason=$2
+        WHERE number_id=$1 AND revoked_at IS NULL
+        RETURNING id
+      `, [numberId, safeReason]);
+      if (updated.rowCount !== 1) throw fail('Não existe autorização ativa para esta linha.', 404);
+      await connection.query(`
+        UPDATE connect_waha_sessions
+        SET automation_enabled=false, updated_at=now()
+        WHERE number_id=$1
+      `, [numberId]);
+      await connection.query(`
+        UPDATE connect_events
+        SET status='expired',recipient=NULL,intent=NULL,finished_at=now()
+        WHERE number_id=$1 AND status IN ('pending','processing')
+      `, [numberId]);
+      await connection.query('COMMIT');
+      transactionOpen = false;
+      return {numberId, approvalReferenceRecorded: false, automationEnabled: false};
+    } catch (error) {
+      if (transactionOpen) await connection.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      if (workerLocked) await connection.query('SELECT pg_advisory_unlock(40400302)').catch(() => {});
+      connection.release();
+    }
   }
 
   async function qr(numberId) {
@@ -487,6 +580,8 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     reconnect,
     qr,
     preflight,
+    recordAuthorization,
+    revokeAuthorization,
     setAutomation
   };
 }

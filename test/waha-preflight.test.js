@@ -18,8 +18,9 @@ function fixture({approval='',master=false,connected=true,identity='correct',pro
     label:['Bragança Paulista','Demais localidades','Joanópolis'][i],display_number:d.expectedNumber,is_test:false,
     company_id:'forp',company_name:'FORP Segurança & Saúde do Trabalho',branch_ids:branches[i]
   }));
-  const state={writes:[],calls:[]};
+  const state={writes:[],calls:[],approvalRows:approval&&/^[A-Za-z0-9][A-Za-z0-9._/#-]{2,79}$/.test(approval)?[{number_id:'forp_01',approver_role:'Diretoria FORP',document_date:'2026-12-01',recorded_at:'2026-12-02T12:00:00Z'}]:[]};
   const pool={query:async(sql,params=[])=>{
+    if(sql.includes('FROM connect_pilot_authorizations'))return {rows:state.approvalRows};
     if(sql.includes('WHERE ws.number_id=$1'))return {rows:rows.filter(row=>row.number_id===params[0])};
     if(sql.includes('SELECT ws.number_id'))return {rows};
     if(sql.includes('SELECT p.settings'))return {rows:[{settings:{automationEnabled:profileEnabled},branch_ids:branches[0]}]};
@@ -40,7 +41,7 @@ function fixture({approval='',master=false,connected=true,identity='correct',pro
     serverEnvironment:async()=>({WHATSAPP_DEFAULT_ENGINE:engine,WAHA_LOCAL_STORE_BASE_DIR:'/app/.sessions'})
   };
   const config={enabled:testAutomation,hookSecret,base:'http://waha.railway.internal:3000'};
-  const manager=createWahaMultiSessionManager({pool,client,config,commercialAutomationEnabled:master,pilotApprovalReference:approval,pilotApprovalNumberId:approval?'forp_01':''});
+  const manager=createWahaMultiSessionManager({pool,client,config,commercialAutomationEnabled:master});
   return {manager,pool,client,config,rows,sessions,state};
 }
 

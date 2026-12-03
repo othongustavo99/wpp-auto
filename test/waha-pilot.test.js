@@ -23,9 +23,10 @@ function fixture({master=true, profileEnabled=true, activeLine=null, connectedLi
     const jid=identity==='correct'?d.expectedNumber+'@c.us':'5511999999999@c.us';
     sessions.set(d.sessionName,{name:d.sessionName,status:'WORKING',me:{id:jid},config:{metadata:{'connect.owner':owner,'connect.number_id':connectedLine}}});
   }
-  const state={rows,sessions,transactions:[],writes:[]};
+  const state={rows,sessions,transactions:[],writes:[],approvalNumberId};
   const findRow=id=>rows.find(r=>r.number_id===id);
   const baseQuery=async(sql,params=[])=>{
+    if(sql.includes('FROM connect_pilot_authorizations'))return {rows:state.approvalNumberId?[{number_id:state.approvalNumberId,approver_role:'Diretoria FORP',document_date:'2026-12-01',recorded_at:'2026-12-02T12:00:00Z'}]:[]};
     if(sql.includes('WHERE ws.number_id=$1')){
       const row=findRow(params[0]);
       return {rows:row?[{number_id:row.number_id,session_name:row.session_name,expected_number:row.expected_number,profile_id:row.profile_id,connection_enabled:row.connection_enabled,automation_enabled:row.automation_enabled,status:row.status,display_number:row.display_number,company_id:row.company_id,is_test:row.is_test}]:[]};
@@ -71,7 +72,7 @@ function fixture({master=true, profileEnabled=true, activeLine=null, connectedLi
   };
   const pool={query:baseQuery,connect:async()=>connection};
   const client={list:async()=>[...sessions.values()].map(s=>structuredClone(s))};
-  const manager=createWahaMultiSessionManager({pool,client,config:{enabled:false,hookSecret},commercialAutomationEnabled:master,pilotApprovalReference:'FORP-AUTORIZACAO-2026-001',pilotApprovalNumberId:approvalNumberId});
+  const manager=createWahaMultiSessionManager({pool,client,config:{enabled:false,hookSecret},commercialAutomationEnabled:master});
   return {manager,pool,client,rows,sessions,state};
 }
 
@@ -172,4 +173,7 @@ test('migration 010 instala trava de piloto único e é aplicada pelo migrador',
   assert.match(migration,/CREATE UNIQUE INDEX IF NOT EXISTS connect_waha_single_active_pilot/);
   assert.match(migration,/WHERE automation_enabled IS TRUE/);
   assert.match(migration,/010_single_line_pilot/);
+  const authorizationMigration=await fs.readFile(new URL('../migrations/011_pilot_authorizations.sql',import.meta.url),'utf8');
+  assert.match(authorizationMigration,/connect_pilot_authorizations/);
+  assert.match(authorizationMigration,/connect_pilot_authorizations_one_active/);
 });

@@ -32,6 +32,7 @@ function fixture(override = {}) {
   const calls = [];
   const pool = {
     query: async (sql, params = []) => {
+      if (sql.includes('FROM connect_pilot_authorizations')) return {rows:[{number_id:approvalNumberId,approver_role:'Diretoria FORP',document_date:'2026-12-01',recorded_at:'2026-12-02T12:00:00Z'}]};
       if (sql.includes('WHERE ws.number_id=$1')) return {rows: rows.filter(row => row.number_id === params[0])};
       if (sql.includes('SELECT ws.number_id')) return {rows};
       if (sql.includes('UPDATE connect_waha_sessions')) {
@@ -71,7 +72,7 @@ function fixture(override = {}) {
     getQR: async name => { calls.push(['qr', name]); return {mimetype: 'image/png', data: png}; }
   };
   const config = {enabled: false, hookSecret, ...configOverrides};
-  const manager = createWahaMultiSessionManager({pool, client, config, pilotApprovalReference: 'FORP-AUTORIZACAO-2026-001', pilotApprovalNumberId: approvalNumberId});
+  const manager = createWahaMultiSessionManager({pool, client, config});
   return {manager, pool, client, config, rows, sessions, calls};
 }
 

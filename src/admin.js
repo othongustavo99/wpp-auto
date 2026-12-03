@@ -49,6 +49,21 @@ export function createAdmin({pool,diagnostics,commercial,sessionControl,wahaMult
    try{return send(200,await wahaMultiSessions.preflight(preflightMatch[1]));}
    catch(e){if(e.status)return send(e.status,{error:e.message});return send(502,{error:'Não foi possível concluir a pré-verificação. Confira a saúde do WAHA e do PostgreSQL.'});}
   }
+  const authorizationMatch=/^\/admin\/api\/waha-numbers\/(forp_01|forp_02|forp_03)\/authorization(\/revoke)?$/.exec(path);
+  if(authorizationMatch){
+   if(!wahaMultiSessions)return send(503,{error:'Registro de autorização indisponível'});
+   if(req.method!=='POST')return send(405,{error:'Método inválido'});
+   const [,numberId,revoke]=authorizationMatch;
+   const body=await readJson(req);
+   try{
+    if(revoke){
+     if(typeof wahaMultiSessions.revokeAuthorization!=='function')return send(503,{error:'Revogação de autorização indisponível'});
+     return send(200,await wahaMultiSessions.revokeAuthorization(numberId,body));
+    }
+    if(typeof wahaMultiSessions.recordAuthorization!=='function')return send(503,{error:'Registro de autorização indisponível'});
+    return send(201,await wahaMultiSessions.recordAuthorization(numberId,body));
+   }catch(e){if(e.status)return send(e.status,{error:e.message});return send(502,{error:'Não foi possível registrar a autorização. Confira os logs privados.'});}
+  }
   const pilotMatch=/^\/admin\/api\/waha-numbers\/(forp_01|forp_02|forp_03)\/automation$/.exec(path);
   if(pilotMatch){
    if(!wahaMultiSessions||typeof wahaMultiSessions.setAutomation!=='function')return send(503,{error:'Controle de piloto indisponível'});
