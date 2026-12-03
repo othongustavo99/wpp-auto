@@ -10,7 +10,7 @@ const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwM
 const branchIds = [['braganca'], ['cambui', 'monte_verde', 'camanducaia'], ['joanopolis']];
 
 function fixture(override = {}) {
-  const {approvalNumberId = 'forp_01', ...configOverrides} = override;
+  const {approvalNumberId = 'forp_01', master = false, ...configOverrides} = override;
   const rows = forpWahaSessionDefinitions.map((definition, index) => ({
     number_id: definition.numberId,
     session_name: definition.sessionName,
@@ -71,8 +71,14 @@ function fixture(override = {}) {
     },
     getQR: async name => { calls.push(['qr', name]); return {mimetype: 'image/png', data: png}; }
   };
-  const config = {enabled: false, hookSecret, ...configOverrides};
-  const manager = createWahaMultiSessionManager({pool, client, config});
+  const config = {enabled: false, hookSecret, base: 'http://waha.railway.internal:3000', ...configOverrides};
+  Object.assign(client, {
+    ping: async () => ({message: 'pong'}),
+    serverVersion: async () => ({version: '2026.11.1'}),
+    health: async () => ({status: 'ok', info: {'sessionsFiles.space': {status: 'up', path: '/app/.sessions'}}}),
+    serverEnvironment: async () => ({WHATSAPP_DEFAULT_ENGINE: 'NOWEB', WAHA_LOCAL_STORE_BASE_DIR: '/app/.sessions'})
+  });
+  const manager = createWahaMultiSessionManager({pool, client, config, commercialAutomationEnabled: master});
   return {manager, pool, client, config, rows, sessions, calls};
 }
 
@@ -106,41 +112,63 @@ test('conectar cria apenas a sessão escolhida, configura webhook HMAC e mantém
   assert.equal(f.sessions.size, 1);
 });
 
-test('QR só é entregue para sessão própria em SCAN_QR_CODE e PNG válido', async () => {
-  const f = fixture({approvalNumberId: 'forp_02'});
-  await f.manager.connect('forp_02');
-  const image = await f.manager.qr('forp_02');
-  assert.deepEqual(image, {mimetype: 'image/png', data: png});
-  f.sessions.get('forp_demais').status = 'WORKING';
-  f.sessions.get('forp_demais').me = {id: '5535988850459@c.us'};
-  await assert.rejects(f.manager.qr('forp_02'), {status: 409});
+test('primeiro piloto permite criar somente Bragança e bloqueia Demais e Joanópolis', async () => {
+  const f = fixture();
+  const lines = await f.manager.list();
+  assert.equal(lines.find(line => line.numberId === 'forp_01').canConnect, true);
+  assert.equal(lines.find(line => line.numberId === 'forp_02').canConnect, false);
+  assert.equal(lines.find(line => line.numberId === 'forp_03').canConnect, false);
+  await assert.rejects(f.manager.connect('forp_02'), {status: 423});
+  await assert.rejects(f.manager.connect('forp_03'), {status: 423});
+  assert.equal(f.calls.filter(call => call[0] === 'create').length, 0);
+  assert.equal(f.sessions.size, 0);
 });
 
-test('confirma identidade exata e pausa sem apagar autenticação', async () => {
-  const f = fixture({approvalNumberId: 'forp_03'});
-  await f.manager.connect('forp_03');
-  const session = f.sessions.get('forp_joanopolis');
+test('conexão Bragança exige master desligado e nenhuma outra sessão comercial', async () => {
+  const master = fixture({master: true});
+  await assert.rejects(master.manager.connect('forp_01'), {status: 423});
+  assert.equal(master.calls.filter(call => call[0] === 'create').length, 0);
+  const other = fixture();
+  other.sessions.set('forp_demais', {name: 'forp_demais', status: 'STOPPED', config: {metadata: {'connect.owner': '40hz-connect-forp', 'connect.number_id': 'forp_02'}}});
+  await assert.rejects(other.manager.connect('forp_01'), {status: 423});
+  assert.equal(other.calls.filter(call => call[0] === 'create').length, 0);
+});
+
+test('QR só é entregue para Bragança, sessão própria em SCAN_QR_CODE e PNG válido', async () => {
+  const f = fixture();
+  await f.manager.connect('forp_01');
+  const image = await f.manager.qr('forp_01');
+  assert.deepEqual(image, {mimetype: 'image/png', data: png});
+  f.sessions.get('forp_braganca').status = 'WORKING';
+  f.sessions.get('forp_braganca').me = {id: '5511914622444@c.us'};
+  await assert.rejects(f.manager.qr('forp_01'), {status: 409});
+});
+
+test('confirma identidade exata e pausa Bragança sem apagar autenticação', async () => {
+  const f = fixture();
+  await f.manager.connect('forp_01');
+  const session = f.sessions.get('forp_braganca');
   session.status = 'WORKING';
-  session.me = {id: '5511999903346@c.us'};
-  const working = await f.manager.status('forp_03');
+  session.me = {id: '5511914622444@c.us'};
+  const working = await f.manager.status('forp_01');
   assert.equal(working.status, 'WORKING');
   assert.equal(working.identity, 'ok');
-  assert.equal(working.connectedNumber, '••••3346');
-  const stopped = await f.manager.disconnect('forp_03');
+  assert.equal(working.connectedNumber, '••••2444');
+  const stopped = await f.manager.disconnect('forp_01');
   assert.equal(stopped.status, 'STOPPED');
   assert.equal(stopped.connectionEnabled, false);
-  assert.equal(session.me.id, '5511999903346@c.us');
-  assert.ok(f.calls.some(call => call[0] === 'stop' && call[1] === 'forp_joanopolis'));
+  assert.equal(session.me.id, '5511914622444@c.us');
+  assert.ok(f.calls.some(call => call[0] === 'stop' && call[1] === 'forp_braganca'));
   assert.ok(!f.calls.some(call => call[0] === 'logout'));
 });
 
-test('reconexão preserva credenciais e não faz logout', async () => {
-  const f = fixture({approvalNumberId: 'forp_02'});
-  await f.manager.connect('forp_02');
-  const session = f.sessions.get('forp_demais');
+test('reconexão de Bragança preserva credenciais e não faz logout', async () => {
+  const f = fixture();
+  await f.manager.connect('forp_01');
+  const session = f.sessions.get('forp_braganca');
   session.status = 'WORKING';
-  session.me = {id: '5535988850459@c.us'};
-  const result = await f.manager.reconnect('forp_02');
+  session.me = {id: '5511914622444@c.us'};
+  const result = await f.manager.reconnect('forp_01');
   assert.equal(result.status, 'WORKING');
   assert.equal(result.identity, 'ok');
   assert.ok(f.calls.some(call => call[0] === 'stop'));

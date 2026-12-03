@@ -107,7 +107,7 @@ test('recusa ativação para sessão ausente, não pertencente ou com identidade
 
 test('recusa linha não conectada, status diferente de WORKING e perfil pausado',async()=>{
   const noConnection=fixture({master:true,connectedLine:null,approvalNumberId:'forp_02'});
-  await assert.rejects(noConnection.manager.setAutomation('forp_02',true,'forp_02'),{status:409});
+  await assert.rejects(noConnection.manager.setAutomation('forp_02',true,'forp_02'),{status:423});
   const profilePaused=fixture({master:true,profileEnabled:false});
   await assert.rejects(profilePaused.manager.setAutomation('forp_01',true,'forp_01'),{status:409});
   const f=fixture({master:true});
