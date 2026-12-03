@@ -1,0 +1,5 @@
+40Hz Connect - Etapa 4.5
+Registro auditável da autorização escrita do piloto, restrito ao primeiro piloto Bragança (forp_01).
+134 testes aprovados, 0 falhas, 1 ignorado (PostgreSQL real sem TEST_DATABASE_URL).
+A etapa adiciona migração 011 e formulário protegido. Não cria sessão WAHA, não gera QR, não conecta número nem ativa automação.
+Leia LEIA-ME-ETAPA-4.5.md antes de aplicar.

@@ -1,0 +1,7 @@
+40Hz Connect — Etapa 5.1: Exceções de funcionamento
+Base: Etapa 5.0, árvore main verificada no GitHub.
+Calendário global, por estado ou unidade; datas inclusivas; mensagens personalizadas;
+prioridade unidade > estado > empresa; edição, desativação e prévia por data.
+Migração automática 013. Sem novas dependências/variáveis. Nenhuma sessão iniciada.
+Testes: 170 encontrados, 169 aprovados, 0 falhas, 1 ignorado (PostgreSQL real).
+Leia LEIA-ME-ETAPA-5.1.md para aplicação e teste controlado.

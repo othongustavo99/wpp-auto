@@ -1,0 +1,11 @@
+40Hz Connect — Etapa 4.6
+Primeiro piloto restrito a Bragança Paulista (forp_01).
+
+Arquivos: src/waha-multi-sessions.js, public/app.js,
+test/waha-multi-sessions.test.js, test/waha-pilot.test.js
+
+137 testes encontrados: 136 aprovados, 0 falhas, 1 ignorado.
+O teste ignorado exige PostgreSQL real isolado (TEST_DATABASE_URL).
+
+Nenhuma migração ou dependência nova. As automações permanecem desligadas.
+Consulte LEIA-ME-ETAPA-4.6.md antes de publicar ou parear.

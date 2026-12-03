@@ -1,0 +1,12 @@
+40Hz Connect — Etapa 4.7
+Preparação independente das três linhas FORP.
+
+- Bragança, Regional (Cambuí/Monte Verde/Camanducaia) e Joanópolis podem ter sessões WAHA próprias preparadas em STOPPED, usando start:false.
+- A preparação não inicia WhatsApp Web nem gera QR.
+- Iniciar pareamento, gerar QR/código e reconectar exigem autorização formal registrada para a respectiva linha.
+- Sessões legítimas das três linhas podem coexistir; conflitos de propriedade continuam bloqueados.
+- Automação comercial permanece desligada e o primeiro piloto segue restrito a Bragança.
+
+Arquivos: src/waha-multi-sessions.js, public/app.js, test/waha-multi-sessions.test.js, test/waha-preflight.test.js, test/waha-authorization.test.js, test/waha-pilot.test.js.
+Sem migração SQL ou dependências novas.
+Testes: 148 encontrados, 147 aprovados, 0 falhas, 1 ignorado (PostgreSQL de testes sem TEST_DATABASE_URL).

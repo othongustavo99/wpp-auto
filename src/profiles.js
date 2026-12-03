@@ -55,7 +55,7 @@ export function profileOpen(date,s,tz='America/Sao_Paulo'){
  const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:tz,weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(date).map(x=>[x.type,x.value]));
  const hm=`${p.hour}:${p.minute}`;return s.days.includes(p.weekday)&&hm>=s.start&&hm<s.end;
 }
-function render(template,s,branch=''){
+export function render(template,s,branch=''){
  const days=['Mon','Tue','Wed','Thu','Fri'].every(d=>s.days.includes(d))&&s.days.length===5?'de segunda a sexta-feira':s.days.map(d=>dayNames[d]).join(', ');
  return template.replaceAll('{unidade}',branch).replaceAll('{horario}',`${days}, das ${s.start} às ${s.end}`);
 }

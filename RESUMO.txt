@@ -1,0 +1,4 @@
+40Hz Connect - Etapa 4.4
+Pré-verificação operacional e trava de autorização por linha.
+Pacote incremental: copiar os arquivos preservando a estrutura de diretórios conforme o LEIA-ME-ETAPA-4.4.md.
+Sem migração SQL, sem dependências novas, sem criar sessões ou enviar mensagens.

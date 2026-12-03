@@ -68,7 +68,7 @@ test('não enfileira sessão desativada, status diferente de WORKING, grupo ou t
  connection=true;status='STOPPED';assert.equal(await auto.enqueue('forp_02',incoming('stopped')),false);
 });
 
-function workerFixture({numberId='forp_02',state=null,intent={type:'text',text:{body:''}},failSend=false}={}){
+function workerFixture({numberId='forp_02',state=null,intent={type:'text',text:{body:''}},failSend=false,closures=[],noticeAlreadySent=false}={}){
  const row=lines[numberId],queries=[],sent=[],logs=[];let resultClaimed=false;
  const c={query:async(sql,args=[])=>{
   queries.push([sql,args]);
@@ -79,6 +79,8 @@ function workerFixture({numberId='forp_02',state=null,intent={type:'text',text:{
   }
   if(sql.includes('SELECT ws.number_id'))return configResult(args[0]);
   if(sql.includes('FROM connect_profiles'))return baseProfile(args[0]);
+  if(sql.includes('FROM connect_closures'))return {rows:closures.filter(c=>c.enabled&&c.startsOn<=args[0]&&c.endsOn>=args[0])};
+  if(sql.includes('INSERT INTO connect_closure_notices'))return {rowCount:noticeAlreadySent?0:1};
   if(sql.includes('SELECT state,branch_id,attempts'))return {rows:state?[state]:[]};
   return {rowCount:1,rows:[]};
  },release:()=>{}};
@@ -198,4 +200,14 @@ test('fromMe source=app continua sendo takeover mesmo se o texto coincide com ma
  const auto=createWahaCommercialAutomation({pool,client:{sendToSession:async()=> 'x'},secret,globalEnabled:true,now:()=>now,log:()=>{}});
  assert.equal(await auto.handleOwnMessage('forp_02',{id:'staff-app-message',fromMe:true,to:'5511999990000@c.us',source:'app',body:'texto igual ao menu'}),true);
  assert.ok(calls.some(([sql])=>sql.includes('INSERT INTO connect_sessions')&&sql.includes('HUMAN_HANDOFF')));
+});
+
+test('worker comercial consulta exceções, respeita unidade e deduplica aviso em handoff',async()=>{
+ const closures=[{scope:'mg',startsOn:'2026-12-02',endsOn:'2026-12-02',enabled:true,message:'Feriado mineiro'},{scope:'cambui',startsOn:'2026-12-02',endsOn:'2026-12-02',enabled:true,message:'Cambuí: manutenção'}];
+ const first=workerFixture({closures});await first.auto.tick();assert.match(first.sent[0][3].interactive.body.text,/alteração no funcionamento/);
+ const choice=workerFixture({closures,state:{state:'MENU_PENDING',attempts:0},intent:{type:'text',text:{body:'1'}}});await choice.auto.tick();assert.match(choice.sent[0][3].text.body,/Cambuí: manutenção/);assert.doesNotMatch(choice.sent[0][3].text.body,/Feriado mineiro/);assert.ok(choice.queries.some(([q,a])=>q.includes('INSERT INTO connect_closure_notices')&&a[0]==='forp_02'&&a[2]==='cambui'));
+ const old=workerFixture({closures,state:{state:'HUMAN_HANDOFF',branch_id:'monte_verde'}});await old.auto.tick();assert.match(old.sent[0][3].text.body,/Feriado mineiro/);
+ const repeated=workerFixture({closures,state:{state:'HUMAN_HANDOFF',branch_id:'monte_verde'},noticeAlreadySent:true});await repeated.auto.tick();assert.equal(repeated.sent.length,0);
+ const direct=workerFixture({closures,numberId:'forp_01'});await direct.auto.tick();assert.doesNotMatch(direct.sent[0][3].text.body,/Feriado mineiro|manutenção/);
+ const paused=workerFixture({closures,state:{state:'PAUSED',branch_id:'cambui'}});await paused.auto.tick();assert.equal(paused.sent.length,0);
 });

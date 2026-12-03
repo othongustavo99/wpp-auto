@@ -18,6 +18,7 @@ test('migration 006 atualiza o fluxo para atendimento na mesma conversa sem reap
  const all=executed.join('\n');
  assert.match(all,/006_in_chat_unit_selection|menuOpen/);
  assert.match(all,/007_conversation_controls|attempts smallint/);
+ assert.match(all,/013_closure_calendar/);assert.match(all,/CREATE TABLE IF NOT EXISTS connect_closure_notices/);
  assert.match(all,/008_multi_number_foundation|connect_waha_sessions/);
  assert.match(all,/forp_braganca/);
  assert.match(all,/forp_demais/);

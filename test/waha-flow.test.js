@@ -7,9 +7,9 @@ const config=readWahaConfig({WAHA_BASE_URL:'http://waha.railway.internal:3000',W
 const units=['cambui','monte_verde','camanducaia'];
 const names=['Cambuí','Monte Verde','Camanducaia'];
 const start=Date.parse('2026-11-26T13:00:00Z');
-function fixture({profile='forp_02',failSend=false,failState=false}={}){
+function fixture({profile='forp_02',failSend=false,failState=false,closures=[]}={}){
  let time=start,seq=0, sendFailure=failSend, stateFailure=failState;
- const events=new Map(),states=new Map(),sent=[],logs=[],diagnostics=[];
+ const events=new Map(),states=new Map(),notices=new Set(),sent=[],logs=[],diagnostics=[];
  const query=async(sql,args=[])=>{
   if(sql.includes('INSERT INTO connect_events')){
    const key=args[2];if(events.has(key))return {rowCount:0};
@@ -18,8 +18,10 @@ function fixture({profile='forp_02',failSend=false,failState=false}={}){
   if(sql.includes('pg_try_advisory_lock'))return {rows:[{locked:true}]};
   if(sql.includes('RETURNING e.*')){const j=[...events.values()].find(e=>e.status==='pending');if(j)j.status='processing';return {rows:j?[j]:[]};}
   if(sql.startsWith('SELECT state')){const state=states.get(args[1]);return {rows:state&&state.expires>time?[state]:[]};}
+  if(sql.includes('FROM connect_closures'))return {rows:closures.filter(c=>c.enabled&&c.startsOn<=args[0]&&c.endsOn>=args[0])};
+  if(sql.includes('INSERT INTO connect_closure_notices')){const key=args.join('|');if(notices.has(key))return {rowCount:0};notices.add(key);return {rowCount:1};}
   if(sql.includes('FROM connect_profiles'))return {rows:[{branch_ids:profile==='forp_02'?units:profile==='forp_01'?['braganca']:['joanopolis'],settings:{}}]};
-  if(sql.includes('INSERT INTO connect_sessions')){if(stateFailure)throw Object.assign(Error('db error'),{code:'23503'});states.set(args[1],{state:args[2],branch_id:args[3],expires:time+86400000});return {rowCount:1};}
+  if(sql.includes('INSERT INTO connect_sessions')){if(stateFailure)throw Object.assign(Error('db error'),{code:'23503'});states.set(args[1],{state:args[2],branch_id:args[3],attempts:args[4],expires:time+86400000});return {rowCount:1};}
   if(sql.startsWith('UPDATE connect_sessions SET expires_at')){const s=states.get(args[1]);if(s)s.expires=time+86400000;return {rowCount:1};}
   if(sql.startsWith('UPDATE connect_events SET status=$3')){const e=events.get(args[1]);e.status=args[2];e.recipient=null;e.intent=null;return {rowCount:1};}
   if(sql.startsWith('DELETE FROM connect_sessions')){for(const [k,v] of states)if(v.expires<=time)states.delete(k);}
@@ -64,4 +66,13 @@ test('WAHA: compatible send acknowledgement shapes, unknown acknowledgement fail
   const client=createWahaClient({...config,fetchImpl:async(url)=>new Response(JSON.stringify(url.endsWith('/sendText')?response:url.includes('/contacts/')?{numberExists:true,chatId:recipient+'@c.us'}:{name:session,status:'WORKING',me:{id:expected+'@c.us'}}),{headers:{'Content-Type':'application/json'}})});
   if(Object.keys(response).length)assert.match(await client.send(session,recipient,{type:'text',text:{body:'test'}}),/^out[1-4]$/);else await assert.rejects(()=>client.send(session,recipient,{type:'text',text:{body:'test'}}),e=>e.safeReason==='missing_message_id');
  }
+});
+
+test('WAHA: fechamento programado em dia seguinte respeita unidade, sessão e não repete aviso',async()=>{
+ const f=fixture({closures:[{scope:'cambui',startsOn:'2026-11-27',endsOn:'2026-11-27',enabled:true,message:'Cambuí fechada para confraternização.'}]});
+ await f.message('oi');await f.message('1');assert.equal(f.sent.length,2);assert.doesNotMatch(f.sent[1],/confraternização/);
+ f.advance(20*3600000);f.restart();await f.message('oi novamente');assert.equal(f.sent.length,3);assert.match(f.sent[2],/Cambuí fechada para confraternização/);
+ f.restart();await f.message('outra mensagem');assert.equal(f.sent.length,3);
+ await f.message('MENU');assert.match(f.sent[3],/alteração no funcionamento/);await f.message('2');assert.match(f.sent[4],/Monte Verde/);assert.doesNotMatch(f.sent[4],/confraternização/);
+ f.advance(24*3600000);await f.message('MENU');assert.doesNotMatch(f.sent[5],/alteração no funcionamento|confraternização/);
 });

@@ -1,8 +1,9 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import { formatPayload } from './waha.js';
 import { forpWahaSessionDefinitions, getWahaSessionConfig } from './waha-registry.js';
-import { loadProfile, profileOpen, decideProfile, resolveProfileBranchText } from './profiles.js';
+import { loadProfile, resolveProfileBranchText } from './profiles.js';
 import { branches } from './automation.js';
+import { planForDate } from './closures.js';
 
 const COMMERCIAL_IDS = new Set(forpWahaSessionDefinitions.map(item => item.numberId));
 const MAX_EVENT_AGE_MS = 10 * 60 * 1000;
@@ -100,7 +101,7 @@ function stateForDecision(row) {
   const mapped = row.state === 'MENU_PENDING' ? 'menu'
     : row.state === 'HUMAN_HANDOFF' || row.state === 'UNIT_SELECTED' ? 'handoff'
     : row.state;
-  return { state: mapped, attempts: Number.isInteger(row.attempts) ? row.attempts : 0 };
+  return { state: mapped, branch_id: row.branch_id, attempts: Number.isInteger(row.attempts) ? row.attempts : 0 };
 }
 
 function persistState(plan) {
@@ -279,8 +280,7 @@ export function createWahaCommercialAutomation({ pool, client, secret, globalEna
           return false;
         }
         const state = stateForDecision(stored);
-        const opened = profileOpen(new Date(now()), profile.settings, tz);
-        const plan = decideProfile(job.intent ?? { type: 'unknown' }, state, profile, opened);
+        const plan = await planForDate(connection,{msg:job.intent ?? {type:'unknown'},state,profile,date:new Date(now()),tz,numberId:job.number_id,contactHash:job.contact_hash});
         if (!plan) {
           if (stored?.state === 'HUMAN_HANDOFF' || stored?.state === 'handoff') {
             await connection.query(`

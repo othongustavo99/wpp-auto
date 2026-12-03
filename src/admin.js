@@ -1,6 +1,7 @@
 import {createHmac,createHash,timingSafeEqual,randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {profileIds,loadProfile,validateSettings,makeProfile,decideProfile} from './profiles.js';
+import {profileIds,loadProfile,validateSettings,makeProfile} from './profiles.js';
+import {listClosures,saveClosure,activeClosures,validDay,localDay,decideClosureAware} from './closures.js';
 const assets=new Map([['/admin',['index.html','text/html; charset=utf-8']],['/admin/',['index.html','text/html; charset=utf-8']],['/admin/style.css',['style.css','text/css; charset=utf-8']],['/admin/app.js',['app.js','text/javascript; charset=utf-8']],['/admin/session-recovery.js',['session-recovery.js','text/javascript; charset=utf-8']],['/admin/profile-controls.js',['profile-controls.js','text/javascript; charset=utf-8']]].map(([path,[file,type]])=>[path,{type,body:readFileSync(new URL('../public/'+file,import.meta.url))}]));
 const same=(a,b)=>timingSafeEqual(createHash('sha256').update(String(a)).digest(),createHash('sha256').update(String(b)).digest());
 const COOKIE='__Host-connect_session', TTL=8*60*60;
@@ -10,7 +11,7 @@ async function readJson(req){
  let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>32768)throw Object.assign(Error('Corpo muito grande'),{status:413});chunks.push(chunk);}
  try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw Object.assign(Error('JSON inválido'),{status:400});}
 }
-export function createAdmin({pool,diagnostics,commercial,sessionControl,wahaMultiSessions,password,appSecret,enabled=false,testProfile='forp_02',now=Date.now,log=console.log}){
+export function createAdmin({pool,diagnostics,commercial,sessionControl,wahaMultiSessions,password,appSecret,enabled=false,testProfile='forp_02',tz='America/Sao_Paulo',now=Date.now,log=console.log}){
  if(typeof password!=='string'||password.length<24||password.length>256||!appSecret)throw Error('ADMIN_PASSWORD deve ter 24 a 256 caracteres');
  const key=createHmac('sha256',appSecret).update('admin-v1:'+password).digest();
  const sign=s=>createHmac('sha256',key).update(s).digest('hex');
@@ -99,6 +100,15 @@ export function createAdmin({pool,diagnostics,commercial,sessionControl,wahaMult
   if(path==='/admin/api/commercial'&&req.method==='GET'){
    const states=commercial?.states??{};const lines=await Promise.all(profileIds.map(async id=>({id,mode:states[id]||'off',diagnostics:commercial?.diagnostics[id]?await commercial.diagnostics[id].report():null})));return send(200,{lines});
   }
+  if(path==='/admin/api/closures'&&req.method==='GET')return send(200,{closures:await listClosures(pool),today:localDay(new Date(now()),tz)});
+  if(path==='/admin/api/closures'&&req.method==='POST'){
+   const saved=await saveClosure(pool,await readJson(req));log(JSON.stringify({event:'admin_closure_created',id:saved.id}));return send(201,{closure:saved});
+  }
+  const closureMatch=/^\/admin\/api\/closures\/([1-9]\d{0,17})$/.exec(path);
+  if(closureMatch){
+   if(req.method!=='PUT')return send(405,{error:'Método inválido'});
+   const saved=await saveClosure(pool,await readJson(req),closureMatch[1]);log(JSON.stringify({event:'admin_closure_updated',id:saved.id}));return send(200,{closure:saved});
+  }
   if(path==='/admin/api/profiles'&&req.method==='GET'){
    const profiles=await Promise.all(profileIds.map(async id=>{const p=await loadProfile(pool,id);return {...p,commercialActive:['pilot','live'].includes(commercial?.states[id]),commercialMode:commercial?.states[id]||'off'};}));
    return send(200,{profiles,automationEnabled:enabled,testProfile,environment:Object.values(commercial?.states??{}).some(x=>x==='pilot'||x==='live')?'commercial':'test'});
@@ -111,8 +121,10 @@ export function createAdmin({pool,diagnostics,commercial,sessionControl,wahaMult
   try{settings=validateSettings(body?.settings);if(!body?.settings)throw Error('missing');}catch{return send(400,{error:'Confira os horários, dias, mensagens e variáveis permitidas.'});}
   if(preview){
    const p=await loadProfile(pool,id);const profile=makeProfile(id,p.branches.map(b=>b.id),settings);const open=body.open===true;
-   const first=decideProfile({type:'text',text:{body:'MENU'}},null,profile,open);
-   const branch=profile.branches.find(b=>b.id===body.branch);const second=first?.next==='menu'&&branch?decideProfile({type:'interactive',interactive:{type:'list_reply',list_reply:{id:branch.id}}},'menu',profile,open):null;
+   if(body.date!==undefined&&!validDay(body.date))return send(400,{error:'Data de simulação inválida.'});
+   const rows=body.date?await activeClosures(pool,body.date):[];
+   const first=decideClosureAware({type:'text',text:{body:'MENU'}},null,profile,open,rows);
+   const branch=profile.branches.find(b=>b.id===body.branch);const second=first?.next==='menu'&&branch?decideClosureAware({type:'interactive',interactive:{type:'list_reply',list_reply:{id:branch.id}}},'menu',profile,open,rows):null;
    return send(200,{first:first?.payload??null,second:second?.payload??null});
   }
   const result=await pool.query('UPDATE connect_profiles SET settings=$2::jsonb WHERE number_id=$1',[id,JSON.stringify(settings)]);

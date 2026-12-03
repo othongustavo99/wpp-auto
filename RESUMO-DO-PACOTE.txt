@@ -1,0 +1,18 @@
+40Hz Connect - Etapa 3.1
+Fundacao do cadastro multi-numero da FORP.
+
+Arquivos incluidos:
+- migrations/008_multi_number_foundation.sql
+- src/persistence.js (substituir)
+- src/waha-registry.js (adicionar)
+- test/persistence.test.js (substituir)
+- test/waha-registry.test.js (adicionar)
+- LEIA-ME-ETAPA-3.1.md
+
+Todas as tres configuracoes comerciais sao cadastradas desativadas.
+Nenhuma sessao WAHA e criada, conectada ou pareada por este pacote.
+A sessao connect_test e mantida separada.
+
+Testes locais na base da Etapa 2.1:
+75 testes encontrados; 74 aprovados; 0 falhas; 1 ignorado
+(PostgreSQL real depende de TEST_DATABASE_URL).

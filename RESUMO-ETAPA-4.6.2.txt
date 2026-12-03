@@ -1,0 +1,16 @@
+40Hz Connect - Etapa 4.6.2
+Preparacao antecipada e inicio do pareamento sob demanda.
+
+Primeiro clique: cria a sessao com start=false, sem iniciar WAHA e sem gerar QR.
+Segundo clique: inicia a sessao somente quando a unidade estiver pronta.
+QR: imagem permanece visivel por ate 2 minutos no painel; isso nao aumenta a validade definida pelo WhatsApp.
+Automacao comercial: permanece desligada.
+Escopo: somente forp_01 (Braganca) continua elegivel nesta etapa.
+
+Arquivos substituidos:
+- src/waha-multi-sessions.js
+- public/app.js
+- test/waha-multi-sessions.test.js
+
+Sem migracao, sem dependencias novas, sem npm install.
+Testes: 144 encontrados, 143 aprovados, 0 falhas, 1 ignorado (PostgreSQL real sem TEST_DATABASE_URL).

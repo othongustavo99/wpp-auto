@@ -1,7 +1,8 @@
 import {readFile} from 'node:fs/promises';
 import {createHmac} from 'node:crypto';
 import {branches} from './automation.js';
-import {loadProfile,decideProfile,profileOpen,profileIds} from './profiles.js';
+import {loadProfile,profileIds} from './profiles.js';
+import {planForDate} from './closures.js';
 const DAY=86400000;
 const normalize=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase();
 // Store only commands recognized by the bot; never store free text or attachments.
@@ -22,7 +23,7 @@ export async function migrate(pool){
   try{await c.query('BEGIN');await c.query('SELECT pg_advisory_xact_lock(40400301)');
     await c.query(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/002_profiles.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/003_diagnostics.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/004_production.sql',import.meta.url),'utf8'));
     // Migration 005 was deprecated: no separate WhatsApp destination is used.
-    await c.query(await readFile(new URL('../migrations/006_in_chat_unit_selection.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/007_conversation_controls.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/008_multi_number_foundation.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/009_waha_conversation_engine.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/010_single_line_pilot.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/011_pilot_authorizations.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/012_waha_session_monitoring.sql',import.meta.url),'utf8'));await c.query('COMMIT');
+    await c.query(await readFile(new URL('../migrations/006_in_chat_unit_selection.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/007_conversation_controls.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/008_multi_number_foundation.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/009_waha_conversation_engine.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/010_single_line_pilot.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/011_pilot_authorizations.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/012_waha_session_monitoring.sql',import.meta.url),'utf8'));await c.query(await readFile(new URL('../migrations/013_closure_calendar.sql',import.meta.url),'utf8'));await c.query('COMMIT');
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
 }
 export async function registerTest(pool,{phoneId,wabaId}){
@@ -64,8 +65,7 @@ export function createPersistentAutomation({pool,phoneId,wabaId,testRecipients,s
       if(job.intent?.testProfile!==testProfile){await finish('expired');return;}
       const state=(await c.query('SELECT state,branch_id,attempts FROM connect_sessions WHERE number_id=$1 AND contact_hash=$2 AND expires_at>now()',[job.number_id,job.contact_hash])).rows[0];
       const profile=await loadProfile(c,testProfile);
-      const open=profileOpen(new Date(now()),profile.settings,tz);
-      const plan=decideProfile(job.intent,state?.state,profile,open);
+      const plan=await planForDate(c,{msg:job.intent,state:state??null,profile,date:new Date(now()),tz,numberId:job.number_id,contactHash:job.contact_hash});
       if(!plan){
         // Keep human handoff active while the authorized contact keeps chatting.
         if(testNumberId==='waha_test'&&state?.state==='handoff')await c.query("UPDATE connect_sessions SET expires_at=now()+$3 * interval '1 hour' WHERE number_id=$1 AND contact_hash=$2 AND state='handoff'",[job.number_id,job.contact_hash,profile.settings.sessionTtlHours]);
