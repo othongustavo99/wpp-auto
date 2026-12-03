@@ -153,21 +153,18 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     }
   }
 
-  async function assertNoOtherCommercialSession(numberId) {
-    const [registry, sessions] = await Promise.all([listWahaSessionRegistry(pool), getSessionList()]);
-    const otherConfiguredConnection = registry.find(row => row.numberId !== numberId && row.connectionEnabled === true);
-    if (otherConfiguredConnection) {
-      throw fail(`Outra linha comercial já está registrada como conectada (${otherConfiguredConnection.numberId}). Pause-a antes de continuar.`, 423);
+  async function assertCommercialSessionIsolation(sessions = null) {
+    const currentSessions = sessions || await getSessionList();
+    for (const definition of forpWahaSessionDefinitions) {
+      const existing = currentSessions.find(session => session?.name === definition.sessionName);
+      if (existing && !isOwned(existing, definition.numberId)) {
+        throw fail(`A sessão ${definition.sessionName} já existe, mas não pertence ao 40Hz Connect ou tem metadados divergentes. Nenhuma sessão comercial foi alterada.`, 409);
+      }
     }
-    const otherExistingSession = forpWahaSessionDefinitions.find(definition =>
-      definition.numberId !== numberId && sessions.some(session => session?.name === definition.sessionName)
-    );
-    if (otherExistingSession) {
-      throw fail(`A sessão comercial ${otherExistingSession.numberId} já existe no WAHA. Nesta etapa, somente Bragança pode ser preparada.`, 423);
-    }
+    return currentSessions;
   }
 
-  function publicState(registry, session, definition, activePilotNumberId = null, approval = null, otherCommercialSessionNumberId = null) {
+  function publicState(registry, session, definition, activePilotNumberId = null, approval = null, sessionIsolationConflictNumberId = null) {
     const exists = !!session;
     const ownedByApp = exists && isOwned(session, definition.numberId);
     const storedStatus = normalizeStatus(registry.status);
@@ -189,11 +186,14 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     const pilotActiveElsewhere = !!activePilotNumberId && activePilotNumberId !== registry.numberId;
     const approvalReferenceRecorded = !!approval;
     const pilotScopeAllowed = registry.numberId === FIRST_PILOT_NUMBER_ID;
-    const noOtherCommercialSession = !otherCommercialSessionNumberId;
-    const canConnect = pilotScopeAllowed && noOtherCommercialSession && approvalReferenceRecorded && !pilotMasterEnabled && registry.configured && !config.enabled && registry.automationEnabled !== true && !automationEnabled && (!exists || (ownedByApp && ['STOPPED', 'FAILED'].includes(status))) && identity !== 'mismatch';
-    const canQr = pilotScopeAllowed && noOtherCommercialSession && approvalReferenceRecorded && !pilotMasterEnabled && !config.enabled && registry.automationEnabled !== true && registry.configured && ownedByApp && status === 'SCAN_QR_CODE' && !automationEnabled;
+    const sessionIsolationReady = !sessionIsolationConflictNumberId;
+    const commonConnectionGuard = sessionIsolationReady && !pilotMasterEnabled && !config.enabled && registry.configured && registry.automationEnabled !== true && !automationEnabled && identity !== 'mismatch';
+    const canPrepare = !exists && commonConnectionGuard;
+    const canStartPairing = exists && ownedByApp && ['STOPPED', 'FAILED'].includes(status) && approvalReferenceRecorded && commonConnectionGuard;
+    const canConnect = canPrepare || canStartPairing;
+    const canQr = sessionIsolationReady && approvalReferenceRecorded && !pilotMasterEnabled && !config.enabled && registry.automationEnabled !== true && registry.configured && ownedByApp && status === 'SCAN_QR_CODE' && !automationEnabled;
     const canDisconnect = ownedByApp && status !== 'STOPPED';
-    const canReconnect = pilotScopeAllowed && noOtherCommercialSession && approvalReferenceRecorded && !pilotMasterEnabled && registry.configured && ownedByApp && !config.enabled && registry.automationEnabled !== true && !automationEnabled && !['STOPPED', 'FAILED', 'SCAN_QR_CODE', 'STARTING'].includes(status) && identity !== 'mismatch';
+    const canReconnect = sessionIsolationReady && approvalReferenceRecorded && !pilotMasterEnabled && registry.configured && ownedByApp && !config.enabled && registry.automationEnabled !== true && !automationEnabled && !['STOPPED', 'FAILED', 'SCAN_QR_CODE', 'STARTING'].includes(status) && identity !== 'mismatch';
 
     return {
       numberId: registry.numberId,
@@ -220,18 +220,18 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       canDisconnect,
       canReconnect,
       pilotScopeAllowed,
-      pilotScopeMessage: pilotScopeAllowed ? null : 'Primeiro piloto restrito a Bragança Paulista. Esta linha permanece bloqueada nesta etapa.',
-      otherCommercialSessionNumberId,
+      pilotScopeMessage: pilotScopeAllowed ? 'Bragança será a primeira linha elegível para ativação comercial. As três sessões podem ser preparadas e conectadas após autorização.' : 'Esta linha pode ser preparada e conectada após autorização. A ativação comercial permanece restrita ao piloto inicial de Bragança.',
+      otherCommercialSessionNumberId: sessionIsolationConflictNumberId,
       pilotMasterEnabled,
       approvalReferenceRecorded,
       approvalRecordedAt: approval?.recorded_at ?? null,
       approvalDocumentDate: approval?.document_date ?? null,
       approvalAuthorityRole: approval?.approver_role ?? null,
-      canRecordAuthorization: registry.numberId === 'forp_01' && !approvalReferenceRecorded && !pilotMasterEnabled && !config.enabled,
+      canRecordAuthorization: !approvalReferenceRecorded && !pilotMasterEnabled && !config.enabled,
       canRevokeAuthorization: approvalReferenceRecorded,
       pilotActiveElsewhere,
       activePilotNumberId: pilotActiveElsewhere ? activePilotNumberId : null,
-      canEnableAutomation: pilotScopeAllowed && pilotMasterEnabled && approvalReferenceRecorded && !pilotActiveElsewhere && noOtherCommercialSession && registry.configured && ownedByApp && identity === 'ok' && status === 'WORKING' && connectionEnabled && !automationEnabled,
+      canEnableAutomation: pilotScopeAllowed && pilotMasterEnabled && approvalReferenceRecorded && !pilotActiveElsewhere && sessionIsolationReady && registry.configured && ownedByApp && identity === 'ok' && status === 'WORKING' && connectionEnabled && !automationEnabled,
       canDisableAutomation: automationEnabled
     };
   }
@@ -249,8 +249,11 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     for (const definition of forpWahaSessionDefinitions) {
       const row = registry.find(item => item.numberId === definition.numberId);
       const session = byName.get(definition.sessionName) || null;
-      const otherDefinition = forpWahaSessionDefinitions.find(candidate => candidate.numberId !== definition.numberId && (byName.has(candidate.sessionName) || registry.some(item => item.numberId === candidate.numberId && item.connectionEnabled === true)));
-      const result = publicState(row, session, definition, activePilotNumberId, approvals.get(definition.numberId) || null, otherDefinition?.numberId ?? null);
+      const isolationConflict = forpWahaSessionDefinitions.find(candidate => {
+        const candidateSession = byName.get(candidate.sessionName);
+        return !!candidateSession && !isOwned(candidateSession, candidate.numberId);
+      });
+      const result = publicState(row, session, definition, activePilotNumberId, approvals.get(definition.numberId) || null, isolationConflict?.numberId ?? null);
       if (session && result.owned) {
         if (result.identity === 'mismatch' && session.status !== 'STOPPED') {
           await client.stopSession(definition.sessionName).catch(() => {});
@@ -286,38 +289,49 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
   }
 
   async function connect(numberId) {
-    assertFirstPilotLine(numberId, 'conectar uma sessão comercial');
     return exclusive(numberId, async () => {
       const row = await configFor(numberId);
       await assertConfigured(numberId);
-      if (!(await hasApprovalFor(numberId))) throw fail('Conexão comercial bloqueada: registre no painel a referência da autorização escrita da FORP para esta linha.', 423);
-      if (config.enabled) throw fail('Desative WAHA_AUTOMATION_ENABLED antes de conectar linhas comerciais.');
-      if (pilotMasterEnabled) throw fail('Mantenha FORP_WAHA_AUTOMATION_ENABLED=false durante o pareamento e a validação da conexão.', 423);
+      if (config.enabled) throw fail('Desative WAHA_AUTOMATION_ENABLED antes de preparar ou conectar linhas comerciais.', 409);
+      if (pilotMasterEnabled) throw fail('Mantenha FORP_WAHA_AUTOMATION_ENABLED=false durante a preparação, pareamento e validação.', 423);
       const definition = forpWahaSessionDefinitions.find(item => item.numberId === numberId);
+      if (!definition || !row.sessionName) throw fail('Definição oficial da sessão não encontrada.', 404);
       const sessions = await getSessionList();
       const existing = sessions.find(item => item?.name === row.sessionName);
+      await assertCommercialSessionIsolation(sessions);
+
       if (existing && !isOwned(existing, numberId)) throw fail('Já existe uma sessão com esse nome que não pertence ao 40Hz Connect. Nenhuma alteração foi feita.');
       if (existing && sessionIdentity(existing, row.expectedNumber) === 'mismatch') {
         await client.stopSession(row.sessionName).catch(() => {});
         await persist(numberId, {connectionEnabled: false, status: 'FAILED', errorCode: 'identity_mismatch', source: 'connect'});
         throw fail('O WhatsApp conectado não corresponde ao número cadastrado. A sessão foi pausada; confira o aparelho antes de tentar novamente.');
       }
-      const readiness = await preflight(numberId);
-      if (!readiness.readyToConnect) throw fail('Pré-verificação bloqueou a conexão. Resolva os itens bloqueados no relatório antes de criar a sessão.', 423);
-      await assertNoOtherCommercialSession(numberId);
-      if (existing) {
-        if (existing.status === 'STOPPED' || existing.status === 'FAILED') {
-          if (existing.status !== 'STOPPED') await client.stopSession(row.sessionName);
-          await client.updateSession(row.sessionName, {name: row.sessionName, config: sessionConfig(numberId)});
-          await client.startSession(row.sessionName);
-        } else if (!['WORKING', 'STARTING', 'SCAN_QR_CODE'].includes(existing.status)) {
-          throw fail('Estado atual da sessão não permite conexão segura.');
-        }
-      } else {
-        if (!row.sessionName || !definition) throw fail('Definição oficial da sessão não encontrada.', 404);
-        // Prepare the session without starting WhatsApp Web. The administrator
-        // can start it later, only when the person at the branch is ready to scan.
+
+      if (!existing) {
+        // Preparation only: creating an owned STOPPED session does not access
+        // the WhatsApp account, request a QR, or require the signed approval.
+        const readiness = await preflight(numberId);
+        if (!readiness.readyToPrepare) throw fail('Pré-verificação bloqueou a preparação. Resolva os itens bloqueados no relatório antes de criar a sessão.', 423);
         await client.createSession({name: row.sessionName, start: false, config: sessionConfig(numberId)});
+        const updatedList = await getSessionList();
+        const updated = updatedList.find(item => item?.name === row.sessionName);
+        if (!updated || !isOwned(updated, numberId) || updated.status !== 'STOPPED') {
+          throw fail('A sessão preparada não foi confirmada como STOPPED e pertencente ao 40Hz Connect. Nenhum pareamento foi iniciado.', 502);
+        }
+        await persist(numberId, {connectionEnabled: false, status: 'STOPPED', source: 'connect'});
+        return current(numberId);
+      }
+
+      if (!(await hasApprovalFor(numberId))) throw fail('A sessão está preparada, mas o pareamento está bloqueado até receber e registrar a autorização escrita da FORP para esta linha.', 423);
+      const readiness = await preflight(numberId);
+      if (!readiness.readyToConnect) throw fail('Pré-verificação bloqueou o pareamento. Resolva os itens bloqueados no relatório antes de iniciar a sessão.', 423);
+
+      if (existing.status === 'STOPPED' || existing.status === 'FAILED') {
+        if (existing.status !== 'STOPPED') await client.stopSession(row.sessionName);
+        await client.updateSession(row.sessionName, {name: row.sessionName, config: sessionConfig(numberId)});
+        await client.startSession(row.sessionName);
+      } else if (!['WORKING', 'STARTING', 'SCAN_QR_CODE'].includes(existing.status)) {
+        throw fail('Estado atual da sessão não permite conexão segura.');
       }
       const updatedList = await getSessionList();
       const updated = updatedList.find(item => item?.name === row.sessionName);
@@ -326,8 +340,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
         await persist(numberId, {connectionEnabled: false, status: 'FAILED', errorCode: 'identity_mismatch', source: 'connect'});
         throw fail('A identidade retornada pelo WAHA não corresponde ao número esperado. A sessão foi pausada.');
       }
-      const preparedOnly = !existing;
-      await persist(numberId, {connectionEnabled: !preparedOnly, status: updated ? normalizeStatus(updated.status) : (preparedOnly ? 'STOPPED' : 'STARTING'), source: 'connect'});
+      await persist(numberId, {connectionEnabled: true, status: updated ? normalizeStatus(updated.status) : 'STARTING', source: 'connect'});
       return current(numberId);
     });
   }
@@ -349,7 +362,6 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
   }
 
   async function reconnect(numberId) {
-    assertFirstPilotLine(numberId, 'reconectar uma sessão comercial');
     return exclusive(numberId, async () => {
       const row = await configFor(numberId);
       await assertConfigured(numberId);
@@ -367,7 +379,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       if (['STARTING', 'SCAN_QR_CODE'].includes(existing.status)) throw fail('A sessão ainda está iniciando ou aguarda QR. Atualize o estado antes de reconectar.');
       const readiness = await preflight(numberId);
       if (!readiness.readyToConnect) throw fail('Pré-verificação bloqueou a reconexão. Resolva os itens bloqueados no relatório antes de continuar.', 423);
-      await assertNoOtherCommercialSession(numberId);
+      await assertCommercialSessionIsolation();
       if (existing.status !== 'STOPPED') await client.stopSession(row.sessionName);
       await client.updateSession(row.sessionName, {name: row.sessionName, config: sessionConfig(numberId)});
       await client.startSession(row.sessionName);
@@ -394,7 +406,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       if (!pilotMasterEnabled) throw fail('Piloto comercial bloqueado. A variável mestre FORP_WAHA_AUTOMATION_ENABLED permanece desativada.', 423);
       if (config.enabled) throw fail('Desative WAHA_AUTOMATION_ENABLED antes de habilitar o piloto comercial.', 423);
       await assertConfigured(numberId);
-      await assertNoOtherCommercialSession(numberId);
+      await assertCommercialSessionIsolation();
       const row = await getWahaSessionConfig(pool, numberId);
       if (!row.connectionEnabled || row.status !== 'WORKING') throw fail('Conecte e confirme a identidade desta linha antes de habilitar o piloto.', 409);
 
@@ -444,7 +456,6 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
   }
 
   async function requestPairingCode(numberId, confirmation) {
-    assertFirstPilotLine(numberId, 'solicitar código de vinculação');
     if (confirmation !== numberId) throw fail('Confirme o identificador exato da linha antes de solicitar o código.', 400);
     return exclusive(numberId, async () => {
       const row = await configFor(numberId);
@@ -453,7 +464,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       if (config.enabled || pilotMasterEnabled) throw fail('Mantenha os interruptores mestres desligados durante o pareamento.', 423);
       if (!row.connectionEnabled) throw fail('Crie/inicie primeiro a sessão e aguarde SCAN_QR_CODE antes de solicitar o código.', 409);
       if (typeof client.requestPairingCode !== 'function') throw fail('Esta versão do cliente WAHA não oferece código de vinculação. Use QR Code como alternativa.', 501);
-      await assertNoOtherCommercialSession(numberId);
+      await assertCommercialSessionIsolation();
       const sessions = await getSessionList();
       const existing = sessions.find(item => item?.name === row.sessionName);
       if (!existing || !isOwned(existing, numberId) || existing.status !== 'SCAN_QR_CODE') {
@@ -512,9 +523,11 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     const sessionStatus = session?.status || 'NOT_CONFIGURED';
     const profileEnabled = profileRead.ok && profileRead.value?.settings?.automationEnabled === true;
     const activeElsewhere = registryRead.ok && registryRead.value.some(item => item.numberId !== numberId && item.automationEnabled === true);
-    const otherRegistryConnection = registryRead.ok ? registryRead.value.find(item => item.numberId !== numberId && item.connectionEnabled === true) : null;
-    const otherCommercialSessionNumberId = otherRegistryConnection?.numberId || forpWahaSessionDefinitions.find(candidate => candidate.numberId !== numberId && sessions.some(item => item?.name === candidate.sessionName))?.numberId || null;
-    const noOtherCommercialSession = !otherCommercialSessionNumberId;
+    const sessionIsolationConflict = sessionsRead.ok ? forpWahaSessionDefinitions.find(candidate => {
+      const candidateSession = sessions.find(item => item?.name === candidate.sessionName);
+      return !!candidateSession && !isOwned(candidateSession, candidate.numberId);
+    }) : null;
+    const sessionIsolationReady = sessionsRead.ok && !sessionIsolationConflict;
 
     const env = environmentRead.value && typeof environmentRead.value === 'object' ? environmentRead.value : {};
     const engine = typeof env.WHATSAPP_DEFAULT_ENGINE === 'string' ? env.WHATSAPP_DEFAULT_ENGINE.toUpperCase() : '';
@@ -534,14 +547,15 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     const infrastructureReady = registry?.configured === true && apiReady && privateApi && engine === 'NOWEB' && storageBackend === 'local' && storagePath === '/app/.sessions' && storageHealthOk && webhookSecure && config.enabled === false;
     const sessionReady = owned && sessionStatus === 'WORKING' && identity === 'ok' && registry?.connectionEnabled === true;
     const noOtherPilot = !activeElsewhere;
-    const technicalReady = pilotScopeAllowed && infrastructureReady && sessionReady && profileEnabled && noOtherPilot && noOtherCommercialSession;
+    const technicalReady = infrastructureReady && sessionReady && profileEnabled && noOtherPilot && sessionIsolationReady;
     const approval = approvalsRead.ok ? approvalsRead.value.get(numberId) : null;
     const approvalReferenceRecorded = !!approval;
-    const readyToConnect = pilotScopeAllowed && infrastructureReady && approvalReferenceRecorded && (!session || owned) && identity !== 'mismatch' && noOtherCommercialSession && !pilotMasterEnabled;
-    const readyForActivation = technicalReady && approvalReferenceRecorded && pilotMasterEnabled;
+    const readyToPrepare = registry?.configured === true && infrastructureReady && (!session || owned) && identity !== 'mismatch' && sessionIsolationReady && !pilotMasterEnabled;
+    const readyToConnect = readyToPrepare && approvalReferenceRecorded && (!session || owned) && identity !== 'mismatch';
+    const readyForActivation = technicalReady && approvalReferenceRecorded && pilotMasterEnabled && pilotScopeAllowed;
 
     const checks = [
-      {id: 'pilot_scope', label: 'Escopo do primeiro piloto', status: pilotScopeAllowed ? 'ok' : 'blocked', detail: pilotScopeAllowed ? 'Primeiro piloto limitado a Bragança Paulista (final 2444).' : 'Nesta etapa, somente Bragança Paulista pode ser conectada. As demais linhas permanecem bloqueadas.'},
+      {id: 'pilot_scope', label: 'Escopo das três linhas', status: 'ok', detail: 'As três linhas FORP estão cadastradas de forma independente. O primeiro piloto de automação permanece restrito a Bragança Paulista.'},
       {id: 'registry', label: 'Cadastro PostgreSQL da linha', status: registry?.configured ? 'ok' : 'blocked', detail: registry?.configured ? 'Empresa, número, sessão e perfil correspondem ao cadastro oficial.' : 'Cadastro ausente ou divergente; revise as tabelas de números e sessões.'},
       {id: 'api', label: 'API WAHA e conectividade', status: apiReady && privateApi ? 'ok' : 'blocked', detail: apiReady && privateApi ? 'API responde pela rede privada ou HTTPS.' : 'WAHA indisponível ou endereço não privado.'},
       {id: 'server_version', label: 'Versão do WAHA', status: versionRead.ok && typeof versionRead.value?.version === 'string' ? 'ok' : 'pending', detail: versionRead.ok && typeof versionRead.value?.version === 'string' ? 'Versão identificada pela API.' : 'A versão não foi retornada pelo endpoint de diagnóstico.'},
@@ -554,7 +568,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       {id: 'connection_flag', label: 'Conexão registrada no sistema', status: registry?.connectionEnabled === true ? 'ok' : 'pending', detail: registry?.connectionEnabled === true ? 'Conexão administrativa habilitada.' : 'Conecte e confirme a sessão antes de ativar o atendimento.'},
       {id: 'profile', label: 'Perfil de atendimento', status: !profileRead.ok ? 'blocked' : profileEnabled ? 'ok' : 'pending', detail: !profileRead.ok ? 'Não foi possível consultar o perfil.' : profileEnabled ? 'Automação do perfil habilitada.' : 'Perfil pausado no painel.'},
       {id: 'single_pilot', label: 'Piloto único', status: noOtherPilot ? 'ok' : 'blocked', detail: noOtherPilot ? 'Nenhuma outra linha está com automação habilitada.' : 'Outra linha comercial já está marcada como piloto.'},
-      {id: 'other_connection', label: 'Isolamento das demais linhas', status: noOtherCommercialSession ? 'ok' : 'blocked', detail: noOtherCommercialSession ? 'Nenhuma outra sessão comercial foi criada ou registrada como conectada.' : `A linha ${otherCommercialSessionNumberId} já possui sessão ou conexão; interrompa o piloto e revise antes de continuar.`},
+      {id: 'other_connection', label: 'Isolamento das sessões', status: sessionIsolationReady ? 'ok' : 'blocked', detail: sessionIsolationReady ? 'Cada linha possui nome e metadados próprios; sessões legítimas das outras unidades são permitidas.' : `A sessão ${sessionIsolationConflict?.numberId || 'comercial'} tem metadados divergentes ou não pertence ao 40Hz Connect. Revise antes de continuar.`},
       {id: 'approval', label: 'Autorização escrita da FORP', status: approvalReferenceRecorded ? 'ok' : 'pending', detail: approvalReferenceRecorded ? 'Autorização registrada no PostgreSQL para esta linha; o documento não é armazenado.' : 'Aguardando autorização escrita; registre no painel somente o identificador do documento/protocolo e a área responsável.'},
       {id: 'test_engine', label: 'Automação da sessão de teste', status: config.enabled === false ? 'ok' : 'blocked', detail: config.enabled === false ? 'WAHA_AUTOMATION_ENABLED está desligada.' : 'Desligue a automação da sessão de teste antes do piloto comercial.'},
       {id: 'master_guard', label: 'Proteção durante o pareamento', status: pilotMasterEnabled && !session ? 'blocked' : 'ok', detail: pilotMasterEnabled && !session ? 'Desligue FORP_WAHA_AUTOMATION_ENABLED antes de criar a sessão e parear o WhatsApp.' : 'O interruptor mestre não libera envios durante a validação da conexão.'},
@@ -572,24 +586,24 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       engine: engine || 'unknown',
       serverVersion,
       technicalReady,
+      readyToPrepare,
       readyToConnect,
       readyForActivation,
       blockers,
       pending,
-      status: readyForActivation ? 'READY_FOR_ACTIVATION' : blockers > 0 ? 'NOT_READY' : !approvalReferenceRecorded ? 'WAITING_FOR_AUTHORIZATION' : technicalReady ? 'WAITING_FOR_MASTER' : readyToConnect ? 'READY_TO_CONNECT' : 'NOT_READY',
+      status: readyForActivation ? 'READY_FOR_ACTIVATION' : blockers > 0 ? 'NOT_READY' : !approvalReferenceRecorded && (sessionReady || session) ? 'WAITING_FOR_AUTHORIZATION' : sessionReady ? 'WAITING_FOR_MASTER' : session && readyToConnect && ['STOPPED', 'FAILED'].includes(sessionStatus) ? 'READY_TO_START_PAIRING' : !session && readyToPrepare ? 'READY_TO_PREPARE' : !approvalReferenceRecorded ? 'WAITING_FOR_AUTHORIZATION' : 'NOT_READY',
       approvalReferenceRecorded,
       approvalDocumentDate: approval?.document_date ?? null,
       approvalAuthorityRole: approval?.approver_role ?? null,
       pilotMasterEnabled,
       pilotScopeAllowed,
-      otherCommercialSessionNumberId,
+      sessionIsolationReady,
       checks
     };
   }
 
   async function recordAuthorization(numberId, input = {}) {
     if (!forpWahaSessionDefinitions.some(item => item.numberId === numberId)) throw fail('Número FORP desconhecido.', 404);
-    if (numberId !== 'forp_01') throw fail('Nesta fase, somente Bragança Paulista pode receber a autorização do primeiro piloto.', 423);
     if (pilotMasterEnabled || config.enabled) throw fail('Desligue os interruptores mestres antes de registrar a autorização do piloto.', 423);
     await assertConfigured(numberId);
     const values = validApprovalInput(input, numberId);
@@ -652,13 +666,12 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
   }
 
   async function qr(numberId) {
-    assertFirstPilotLine(numberId, 'consultar o QR Code comercial');
     const row = await configFor(numberId);
     await assertConfigured(numberId);
     if (!(await hasApprovalFor(numberId))) throw fail('QR comercial bloqueado: a autorização escrita desta linha não está ativa.', 423);
     if (pilotMasterEnabled) throw fail('Mantenha FORP_WAHA_AUTOMATION_ENABLED=false durante o pareamento.', 423);
     if (config.enabled) throw fail('Desative WAHA_AUTOMATION_ENABLED antes de consultar o QR comercial.', 423);
-    await assertNoOtherCommercialSession(numberId);
+    await assertCommercialSessionIsolation();
     const sessions = await getSessionList();
     const existing = sessions.find(item => item?.name === row.sessionName);
     if (!existing || !isOwned(existing, numberId) || existing.status !== 'SCAN_QR_CODE') throw fail('QR indisponível. Atualize o estado e confirme se a sessão aguarda pareamento.');

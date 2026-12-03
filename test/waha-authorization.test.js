@@ -80,11 +80,14 @@ test('autorização fica isolada por número e não pode ser duplicada enquanto 
   await assert.rejects(f.manager.recordAuthorization('forp_01',input),{status:409});
 });
 
-test('nesta fase, o registro só pode ser vinculado ao primeiro piloto Bragança',async()=>{
+test('a autorização pode ser registrada separadamente para cada uma das três linhas',async()=>{
   const f=fixture();
-  await assert.rejects(f.manager.recordAuthorization('forp_02',{approvalReference:'FORP-2026-008',approverRole:'Diretoria FORP',documentDate:'2026-12-01',confirmation:'forp_02',acknowledged:true}),{status:423});
-  await assert.rejects(f.manager.recordAuthorization('forp_03',{approvalReference:'FORP-2026-009',approverRole:'Diretoria FORP',documentDate:'2026-12-01',confirmation:'forp_03',acknowledged:true}),{status:423});
-  assert.equal(f.state.inserts.length,0);
+  for (const numberId of ['forp_02','forp_03']) {
+    const result=await f.manager.recordAuthorization(numberId,{approvalReference:'FORP-2026-008',approverRole:'Diretoria FORP',documentDate:'2026-12-01',confirmation:numberId,acknowledged:true});
+    assert.equal(result.numberId,numberId);
+    assert.equal(result.approvalReferenceRecorded,true);
+  }
+  assert.deepEqual(f.state.inserts.map(row=>row[0]),['forp_02','forp_03']);
 });
 
 test('não permite registrar autorização com interruptor mestre ligado',async()=>{

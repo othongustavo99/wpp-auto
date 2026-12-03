@@ -102,6 +102,13 @@ test('habilita somente linha WORKING, pertencente ao app, identidade exata e per
   assert.equal(f.rows.filter(r=>r.automation_enabled).length,1);
 });
 
+test('mesmo conectado e autorizado, outra linha não pode ativar automação antes do piloto de Bragança',async()=>{
+  const f=fixture({master:true,connectedLine:'forp_02',approvalNumberId:'forp_02'});
+  await assert.rejects(f.manager.setAutomation('forp_02',true,'forp_02'),{status:423});
+  assert.equal(f.rows.find(r=>r.number_id==='forp_02').automation_enabled,false);
+  assert.ok(!f.state.writes.some(w=>w[0]==='enable'));
+});
+
 test('recusa ativação para sessão ausente, não pertencente ou com identidade divergente',async()=>{
   const missing=fixture({master:true,connectedLine:null});
   await assert.rejects(missing.manager.setAutomation('forp_01',true,'forp_01'),{status:409});

@@ -68,6 +68,20 @@ test('sem sessão comercial, preflight aponta conexão pendente sem executar con
   assert.equal(f.sessions.length,0);
 });
 
+test('as três linhas ficam aptas à preparação parada sem autorização e sem iniciar pareamento',async()=>{
+  const f=fixture({connected:false});
+  for (const numberId of ['forp_01','forp_02','forp_03']) {
+    const report=await f.manager.preflight(numberId);
+    assert.equal(report.numberId,numberId);
+    assert.equal(report.readyToPrepare,true);
+    assert.equal(report.readyToConnect,false);
+    assert.equal(report.status,'READY_TO_PREPARE');
+    assert.equal(report.checks.find(x=>x.id==='approval').status,'pending');
+  }
+  assert.deepEqual(f.state.writes,[]);
+  assert.equal(f.sessions.length,0);
+});
+
 test('identidade divergente ou sessão de terceiro bloqueia o preflight',async()=>{
   const wrong=fixture({approval:'FORP-AUTORIZACAO-2026-001',identity:'wrong'});
   const report=await wrong.manager.preflight('forp_01');

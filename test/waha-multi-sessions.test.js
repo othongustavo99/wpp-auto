@@ -10,7 +10,7 @@ const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwM
 const branchIds = [['braganca'], ['cambui', 'monte_verde', 'camanducaia'], ['joanopolis']];
 
 function fixture(override = {}) {
-  const {approvalNumberId = 'forp_01', master = false, ...configOverrides} = override;
+  const {approvalNumberIds = ['forp_01'], master = false, ...configOverrides} = override;
   const rows = forpWahaSessionDefinitions.map((definition, index) => ({
     number_id: definition.numberId,
     session_name: definition.sessionName,
@@ -31,7 +31,7 @@ function fixture(override = {}) {
   const sessions = new Map();
   const calls = [];
   const handleQuery = async (sql, params = []) => {
-      if (sql.includes('FROM connect_pilot_authorizations')) return {rows:[{number_id:approvalNumberId,approver_role:'Diretoria FORP',document_date:'2026-12-01',recorded_at:'2026-12-02T12:00:00Z'}]};
+      if (sql.includes('FROM connect_pilot_authorizations')) return {rows:approvalNumberIds.map(number_id=>({number_id,approver_role:'Diretoria FORP',document_date:'2026-12-01',recorded_at:'2026-12-02T12:00:00Z'}))};
       if (sql.includes('FROM connect_waha_session_events')) return {rows:[]};
       if (sql.includes('pg_advisory_lock') || sql.includes('pg_advisory_xact_lock') || sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK' || sql.includes('pg_advisory_unlock')) return {rows:[],rowCount:1};
       if (sql.includes('UPDATE connect_events')) return {rows:[],rowCount:1};
@@ -134,29 +134,46 @@ test('segundo comando inicia a sessão preparada somente quando o pareamento dev
   assert.equal(f.rows[0].connection_enabled, true);
 });
 
-test('primeiro piloto permite criar somente Bragança e bloqueia Demais e Joanópolis', async () => {
-  const f = fixture();
+test('as três linhas podem ser preparadas sem autorização, mas não iniciam pareamento', async () => {
+  const f = fixture({approvalNumberIds:[]});
   const lines = await f.manager.list();
-  assert.equal(lines.find(line => line.numberId === 'forp_01').canConnect, true);
-  assert.equal(lines.find(line => line.numberId === 'forp_02').canConnect, false);
-  assert.equal(lines.find(line => line.numberId === 'forp_03').canConnect, false);
-  await assert.rejects(f.manager.connect('forp_02'), {status: 423});
-  await assert.rejects(f.manager.connect('forp_03'), {status: 423});
-  assert.equal(f.calls.filter(call => call[0] === 'create').length, 0);
-  assert.equal(f.sessions.size, 0);
+  assert.ok(lines.every(line => line.canConnect === true));
+  for (const numberId of ['forp_01','forp_02','forp_03']) {
+    const prepared = await f.manager.connect(numberId);
+    assert.equal(prepared.status, 'STOPPED');
+    assert.equal(prepared.pairingPrepared, true);
+    await assert.rejects(f.manager.connect(numberId), {status: 423});
+  }
+  assert.deepEqual(f.calls.filter(call => call[0] === 'create').map(call=>call[1].name), ['forp_braganca','forp_demais','forp_joanopolis']);
+  assert.equal(f.calls.filter(call => call[0] === 'start').length, 0);
+  assert.equal(f.sessions.size, 3);
+  assert.ok(f.rows.every(row => row.connection_enabled === false && row.automation_enabled === false));
 });
 
-test('conexão Bragança exige master desligado e nenhuma outra sessão comercial', async () => {
-  const master = fixture({master: true});
+test('as três sessões independentes podem coexistir; master ligado bloqueia nova preparação', async () => {
+  const master = fixture({master: true, approvalNumberIds:[]});
   await assert.rejects(master.manager.connect('forp_01'), {status: 423});
   assert.equal(master.calls.filter(call => call[0] === 'create').length, 0);
-  const other = fixture();
+  const other = fixture({approvalNumberIds:[]});
   other.sessions.set('forp_demais', {name: 'forp_demais', status: 'STOPPED', config: {metadata: {'connect.owner': '40hz-connect-forp', 'connect.number_id': 'forp_02'}}});
-  await assert.rejects(other.manager.connect('forp_01'), {status: 423});
-  assert.equal(other.calls.filter(call => call[0] === 'create').length, 0);
+  const prepared = await other.manager.connect('forp_01');
+  assert.equal(prepared.status,'STOPPED');
+  assert.equal(other.calls.filter(call => call[0] === 'create').length,1);
 });
 
-test('QR só é entregue para Bragança, sessão própria em SCAN_QR_CODE e PNG válido', async () => {
+test('cada linha autorizada pode iniciar sua própria sessão sem ativar automação', async () => {
+  const f = fixture({approvalNumberIds:['forp_01','forp_02','forp_03']});
+  for (const numberId of ['forp_01','forp_02','forp_03']) {
+    await f.manager.connect(numberId);
+    const started = await f.manager.connect(numberId);
+    assert.equal(started.status,'SCAN_QR_CODE');
+    assert.equal(started.automationEnabled,false);
+  }
+  assert.equal(f.calls.filter(call=>call[0]==='create').length,3);
+  assert.equal(f.calls.filter(call=>call[0]==='start').length,3);
+});
+
+test('QR é entregue para qualquer linha autorizada, em SCAN_QR_CODE e PNG válido', async () => {
   const f = fixture();
   await f.manager.connect('forp_01');
   await f.manager.connect('forp_01');
@@ -176,6 +193,16 @@ test('código de vinculação usa endpoint WAHA apenas para sessão própria em 
   assert.deepEqual(f.calls.find(call => call[0] === 'pairing-code'), ['pairing-code','forp_braganca','5511914622444']);
   assert.equal(JSON.stringify(result).includes('5511914622444'), false);
   await assert.rejects(f.manager.requestPairingCode('forp_01', 'forp_01'), {status:429});
+});
+
+test('QR e código de vinculação também funcionam para as demais linhas quando autorizadas', async () => {
+  const f = fixture({approvalNumberIds:['forp_02']});
+  await f.manager.connect('forp_02');
+  await f.manager.connect('forp_02');
+  assert.deepEqual(await f.manager.qr('forp_02'), {mimetype:'image/png',data:png});
+  const code = await f.manager.requestPairingCode('forp_02','forp_02');
+  assert.equal(code.sessionName,'forp_demais');
+  assert.equal(f.calls.some(call=>call[0]==='pairing-code'&&call[1]==='forp_demais'),true);
 });
 
 test('código de vinculação bloqueia outras linhas, confirmação incorreta e estado diferente de SCAN_QR_CODE', async () => {
