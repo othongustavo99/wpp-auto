@@ -55,7 +55,7 @@ function fixture(override = {}) {
     list: async () => [...sessions.values()].map(value => structuredClone(value)),
     createSession: async body => {
       calls.push(['create', body]);
-      sessions.set(body.name, {name: body.name, status: 'SCAN_QR_CODE', config: structuredClone(body.config), me: null});
+      sessions.set(body.name, {name: body.name, status: body.start === false ? 'STOPPED' : 'SCAN_QR_CODE', config: structuredClone(body.config), me: null});
     },
     updateSession: async (name, body) => {
       calls.push(['update', name, body]);
@@ -99,22 +99,39 @@ test('lista as três linhas sem revelar telefone integral e sem criar sessões a
   assert.equal(result[0].disconnectionAlert, false);
 });
 
-test('conectar cria apenas a sessão escolhida, configura webhook HMAC e mantém automação desligada', async () => {
+test('preparar cria apenas a sessão escolhida sem iniciar pareamento nem gerar QR', async () => {
   const f = fixture();
   const result = await f.manager.connect('forp_01');
   assert.equal(f.calls.filter(call => call[0] === 'create').length, 1);
   assert.equal(f.calls[0][1].name, 'forp_braganca');
+  assert.equal(f.calls[0][1].start, false);
   assert.deepEqual(f.calls[0][1].config.webhooks[0].events, ['message.any', 'session.status']);
   assert.equal(f.calls[0][1].config.webhooks[0].hmac.key, hookSecret);
   assert.equal(f.calls[0][1].config.metadata['connect.owner'], '40hz-connect-forp');
   assert.equal(result.numberId, 'forp_01');
-  assert.equal(result.status, 'SCAN_QR_CODE');
-  assert.equal(result.canQr, true);
+  assert.equal(result.status, 'STOPPED');
+  assert.equal(result.pairingPrepared, true);
+  assert.equal(result.canQr, false);
+  assert.equal(result.canConnect, true);
+  assert.equal(result.canReconnect, false);
   assert.equal(result.automationEnabled, false);
-  assert.equal(f.rows[0].connection_enabled, true);
+  assert.equal(f.rows[0].connection_enabled, false);
   assert.equal(f.rows[0].automation_enabled, false);
   assert.ok(!JSON.stringify(result).includes(hookSecret));
   assert.equal(f.sessions.size, 1);
+});
+
+test('segundo comando inicia a sessão preparada somente quando o pareamento deve começar', async () => {
+  const f = fixture();
+  const prepared = await f.manager.connect('forp_01');
+  assert.equal(prepared.status, 'STOPPED');
+  assert.equal(f.calls.some(call => call[0] === 'start'), false);
+  const started = await f.manager.connect('forp_01');
+  assert.equal(started.status, 'SCAN_QR_CODE');
+  assert.equal(started.canQr, true);
+  assert.equal(started.pairingPrepared, false);
+  assert.ok(f.calls.some(call => call[0] === 'start' && call[1] === 'forp_braganca'));
+  assert.equal(f.rows[0].connection_enabled, true);
 });
 
 test('primeiro piloto permite criar somente Bragança e bloqueia Demais e Joanópolis', async () => {
@@ -142,6 +159,7 @@ test('conexão Bragança exige master desligado e nenhuma outra sessão comercia
 test('QR só é entregue para Bragança, sessão própria em SCAN_QR_CODE e PNG válido', async () => {
   const f = fixture();
   await f.manager.connect('forp_01');
+  await f.manager.connect('forp_01');
   const image = await f.manager.qr('forp_01');
   assert.deepEqual(image, {mimetype: 'image/png', data: png});
   f.sessions.get('forp_braganca').status = 'WORKING';
@@ -151,6 +169,7 @@ test('QR só é entregue para Bragança, sessão própria em SCAN_QR_CODE e PNG 
 
 test('código de vinculação usa endpoint WAHA apenas para sessão própria em SCAN_QR_CODE', async () => {
   const f = fixture();
+  await f.manager.connect('forp_01');
   await f.manager.connect('forp_01');
   const result = await f.manager.requestPairingCode('forp_01', 'forp_01');
   assert.deepEqual(result, {numberId:'forp_01',sessionName:'forp_braganca',code:'ABCD-EFGH'});
@@ -163,6 +182,7 @@ test('código de vinculação bloqueia outras linhas, confirmação incorreta e 
   const f = fixture();
   await assert.rejects(f.manager.requestPairingCode('forp_02','forp_02'), {status:423});
   await f.manager.connect('forp_01');
+  await f.manager.connect('forp_01');
   await assert.rejects(f.manager.requestPairingCode('forp_01','forp_02'), {status:400});
   f.sessions.get('forp_braganca').status='WORKING';
   f.sessions.get('forp_braganca').me={id:'5511914622444@c.us'};
@@ -172,6 +192,7 @@ test('código de vinculação bloqueia outras linhas, confirmação incorreta e 
 
 test('confirma identidade exata e pausa Bragança sem apagar autenticação', async () => {
   const f = fixture();
+  await f.manager.connect('forp_01');
   await f.manager.connect('forp_01');
   const session = f.sessions.get('forp_braganca');
   session.status = 'WORKING';
@@ -191,6 +212,7 @@ test('confirma identidade exata e pausa Bragança sem apagar autenticação', as
 test('reconexão de Bragança preserva credenciais e não faz logout', async () => {
   const f = fixture();
   await f.manager.connect('forp_01');
+  await f.manager.connect('forp_01');
   const session = f.sessions.get('forp_braganca');
   session.status = 'WORKING';
   session.me = {id: '5511914622444@c.us'};
@@ -205,6 +227,7 @@ test('reconexão de Bragança preserva credenciais e não faz logout', async () 
 
 test('não reinicia sessão que ainda está iniciando ou aguardando QR', async () => {
   const f = fixture();
+  await f.manager.connect('forp_01');
   await f.manager.connect('forp_01');
   const before = f.calls.length;
   await assert.rejects(f.manager.reconnect('forp_01'), {status: 409});
@@ -225,6 +248,7 @@ test('recusa sessão WAHA existente de terceiro e não a altera', async () => {
 
 test('identidade divergente é pausada e impede reconexão', async () => {
   const f = fixture();
+  await f.manager.connect('forp_01');
   await f.manager.connect('forp_01');
   const session = f.sessions.get('forp_braganca');
   session.status = 'WORKING';

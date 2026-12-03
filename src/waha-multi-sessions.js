@@ -193,7 +193,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     const canConnect = pilotScopeAllowed && noOtherCommercialSession && approvalReferenceRecorded && !pilotMasterEnabled && registry.configured && !config.enabled && registry.automationEnabled !== true && !automationEnabled && (!exists || (ownedByApp && ['STOPPED', 'FAILED'].includes(status))) && identity !== 'mismatch';
     const canQr = pilotScopeAllowed && noOtherCommercialSession && approvalReferenceRecorded && !pilotMasterEnabled && !config.enabled && registry.automationEnabled !== true && registry.configured && ownedByApp && status === 'SCAN_QR_CODE' && !automationEnabled;
     const canDisconnect = ownedByApp && status !== 'STOPPED';
-    const canReconnect = pilotScopeAllowed && noOtherCommercialSession && approvalReferenceRecorded && !pilotMasterEnabled && registry.configured && ownedByApp && !config.enabled && registry.automationEnabled !== true && !automationEnabled && status !== 'SCAN_QR_CODE' && status !== 'STARTING' && identity !== 'mismatch';
+    const canReconnect = pilotScopeAllowed && noOtherCommercialSession && approvalReferenceRecorded && !pilotMasterEnabled && registry.configured && ownedByApp && !config.enabled && registry.automationEnabled !== true && !automationEnabled && !['STOPPED', 'FAILED', 'SCAN_QR_CODE', 'STARTING'].includes(status) && identity !== 'mismatch';
 
     return {
       numberId: registry.numberId,
@@ -206,6 +206,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       issues: registry.issues,
       exists,
       owned: ownedByApp,
+      pairingPrepared: ownedByApp && status === 'STOPPED',
       status,
       identity,
       connectedNumber: identity === 'ok' ? maskWahaPhone(definition.expectedNumber) : null,
@@ -314,7 +315,9 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
         }
       } else {
         if (!row.sessionName || !definition) throw fail('Definição oficial da sessão não encontrada.', 404);
-        await client.createSession({name: row.sessionName, config: sessionConfig(numberId)});
+        // Prepare the session without starting WhatsApp Web. The administrator
+        // can start it later, only when the person at the branch is ready to scan.
+        await client.createSession({name: row.sessionName, start: false, config: sessionConfig(numberId)});
       }
       const updatedList = await getSessionList();
       const updated = updatedList.find(item => item?.name === row.sessionName);
@@ -323,7 +326,8 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
         await persist(numberId, {connectionEnabled: false, status: 'FAILED', errorCode: 'identity_mismatch', source: 'connect'});
         throw fail('A identidade retornada pelo WAHA não corresponde ao número esperado. A sessão foi pausada.');
       }
-      await persist(numberId, {connectionEnabled: true, status: updated ? normalizeStatus(updated.status) : 'STARTING', source: 'connect'});
+      const preparedOnly = !existing;
+      await persist(numberId, {connectionEnabled: !preparedOnly, status: updated ? normalizeStatus(updated.status) : (preparedOnly ? 'STOPPED' : 'STARTING'), source: 'connect'});
       return current(numberId);
     });
   }
