@@ -1,0 +1,3 @@
+40Hz Connect — Etapa 5.4
+Validação exata das unidades por perfil e por linha; indicação de preparação técnica antes de autorização; confirmação individual do documento de autorização, inclusive quando comum às três linhas. Piloto inicial limitado a Bragança. Sem migração ou dependências novas. Não parear nem ativar linhas comerciais.
+Testes locais: 182 encontrados, 181 aprovados, 0 falhas, 1 ignorado (PostgreSQL real).

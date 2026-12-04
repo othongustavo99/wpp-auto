@@ -70,3 +70,11 @@ test('reconhece unidades dentro de frases naturais e rejeita frases ambíguas',(
  }
  assert.equal(decideProfile(text('Cambuí ou Monte Verde'),'menu',p,true).next,'reminded');
 });
+
+test('perfil exige exatamente as unidades oficiais, independentemente da ordem',()=>{
+ for(const id of Object.keys(profileAssignments)){
+  assert.doesNotThrow(()=>makeProfile(id,[...profileAssignments[id]].reverse()));
+ }
+ for(const ids of [['cambui'],['cambui','monte_verde','joanopolis'],['cambui','monte_verde','camanducaia','braganca'],['cambui','cambui','camanducaia']])assert.throws(()=>makeProfile('forp_02',ids));
+ assert.throws(()=>makeProfile('forp_01',['joanopolis']));
+});

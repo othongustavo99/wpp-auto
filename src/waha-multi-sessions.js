@@ -62,7 +62,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     const reference = typeof approvalReference === 'string' ? approvalReference.trim() : '';
     const role = typeof approverRole === 'string' ? approverRole.trim().replace(/\s+/g, ' ') : '';
     const date = typeof documentDate === 'string' ? documentDate.trim() : '';
-    if (confirmation !== numberId || acknowledged !== true) throw fail('Confirme expressamente que recebeu a autorização escrita e que ela cobre somente esta linha.', 400);
+    if (confirmation !== numberId || acknowledged !== true) throw fail('Confirme expressamente que recebeu a autorização escrita e que ela cobre esta linha. O registro é individual, mesmo quando o documento cobre outras linhas.', 400);
     if (!/^[A-Za-z0-9][A-Za-z0-9._/#-]{2,79}$/.test(reference)) throw fail('Informe somente o identificador/protocolo do documento, com 3 a 80 caracteres.', 400);
     if (!/^[\p{L}\p{N}][\p{L}\p{N} .,'()/&_-]{1,79}$/u.test(role)) throw fail('Informe o cargo ou área responsável pela autorização (2 a 80 caracteres).', 400);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) throw fail('Informe a data real do documento no formato AAAA-MM-DD.', 400);
@@ -710,11 +710,12 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     const approvalReferenceRecorded = !!approval;
     const readyToPrepare = registry?.configured === true && infrastructureReady && (!session || owned) && identity !== 'mismatch' && sessionIsolationReady && !pilotMasterEnabled;
     const readyToConnect = readyToPrepare && approvalReferenceRecorded && (!session || owned) && identity !== 'mismatch';
+    const preparedForAuthorization = infrastructureReady && sessionIsolationReady && owned && sessionStatus === 'STOPPED' && identity !== 'mismatch' && registry?.connectionEnabled === false && registry?.automationEnabled === false && profileRead.ok && profileEnabled && noOtherPilot && approvalsRead.ok && !pilotMasterEnabled;
     const readyForActivation = technicalReady && approvalReferenceRecorded && pilotMasterEnabled && pilotScopeAllowed;
 
     const checks = [
       {id: 'pilot_scope', label: 'Escopo das três linhas', status: 'ok', detail: 'As três linhas FORP estão cadastradas de forma independente. O primeiro piloto de automação permanece restrito a Bragança Paulista.'},
-      {id: 'registry', label: 'Cadastro PostgreSQL da linha', status: registry?.configured ? 'ok' : 'blocked', detail: registry?.configured ? 'Empresa, número, sessão e perfil correspondem ao cadastro oficial.' : 'Cadastro ausente ou divergente; revise as tabelas de números e sessões.'},
+      {id: 'registry', label: 'Cadastro PostgreSQL da linha', status: registry?.configured ? 'ok' : 'blocked', detail: registry?.configured ? 'Empresa, número, sessão, perfil e unidades correspondem ao cadastro oficial.' : 'Cadastro ausente ou divergente; revise números, sessões e a associação exata das unidades.'},
       {id: 'api', label: 'API WAHA e conectividade', status: apiReady && privateApi ? 'ok' : 'blocked', detail: apiReady && privateApi ? 'API responde pela rede privada ou HTTPS.' : 'WAHA indisponível ou endereço não privado.'},
       {id: 'server_version', label: 'Versão do WAHA', status: versionRead.ok && typeof versionRead.value?.version === 'string' ? 'ok' : 'pending', detail: versionRead.ok && typeof versionRead.value?.version === 'string' ? 'Versão identificada pela API.' : 'A versão não foi retornada pelo endpoint de diagnóstico.'},
       {id: 'engine', label: 'Motor configurado', status: engine === 'NOWEB' ? 'ok' : 'blocked', detail: engine === 'NOWEB' ? 'NOWEB confirmado.' : 'O motor não foi confirmado como NOWEB.'},
@@ -745,6 +746,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       engine: engine || 'unknown',
       serverVersion,
       technicalReady,
+      preparedForAuthorization,
       readyToPrepare,
       readyToConnect,
       readyForActivation,

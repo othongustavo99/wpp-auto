@@ -23,7 +23,7 @@ function fixture({approval='',master=false,connected=true,identity='correct',pro
     if(sql.includes('FROM connect_pilot_authorizations'))return {rows:state.approvalRows};
     if(sql.includes('WHERE ws.number_id=$1'))return {rows:rows.filter(row=>row.number_id===params[0])};
     if(sql.includes('SELECT ws.number_id'))return {rows};
-    if(sql.includes('SELECT p.settings'))return {rows:[{settings:{automationEnabled:profileEnabled},branch_ids:branches[0]}]};
+    if(sql.includes('SELECT p.settings'))return {rows:[{settings:{automationEnabled:profileEnabled},branch_ids:branches[Number(params[0].slice(-1))-1]}]};
     if(sql.includes('pg_advisory_lock')||sql.includes('pg_advisory_xact_lock')||sql==='BEGIN'||sql==='COMMIT'||sql==='ROLLBACK'||sql.includes('pg_advisory_unlock'))return {rowCount:1,rows:[]};
     if(sql.includes('UPDATE connect_events')){state.writes.push(sql.trim());return {rowCount:1,rows:[]};}
     if(sql.includes('WITH previous AS MATERIALIZED')){
@@ -201,3 +201,24 @@ test('endpoint administrativo de preflight exige sessão autenticada',async()=>{
     assert.equal((await response.json()).numberId,'forp_01');
   }finally{await new Promise(resolve=>server.close(resolve));}
 });
+
+ test('pré-verificação confirma preparação somente com sessão parada e cadastro e perfil válidos',async()=>{
+  const f=fixture({connected:false});
+  for(const d of forpWahaSessionDefinitions){
+    f.sessions.push({name:d.sessionName,status:'STOPPED',config:{metadata:{'connect.owner':owner,'connect.number_id':d.numberId}}});
+    assert.equal((await f.manager.preflight(d.numberId)).preparedForAuthorization,true);
+  }
+  f.rows[1].branch_ids=['cambui','joanopolis'];
+  const report=await f.manager.preflight('forp_02');
+  assert.equal(report.preparedForAuthorization,false);
+  assert.equal(report.readyToConnect,false);
+  assert.equal(report.checks.find(x=>x.id==='registry').status,'blocked');
+  assert.deepEqual(f.state.writes,[]);
+ });
+ test('preparação não é confirmada com motor de teste ligado ou perfil pausado',async()=>{
+  for(const options of [{testAutomation:true},{profileEnabled:false},{master:true}]){
+    const f=fixture({connected:false,...options});
+    f.sessions.push({name:'forp_braganca',status:'STOPPED',config:{metadata:{'connect.owner':owner,'connect.number_id':'forp_01'}}});
+    assert.equal((await f.manager.preflight('forp_01')).preparedForAuthorization,false);
+  }
+ });

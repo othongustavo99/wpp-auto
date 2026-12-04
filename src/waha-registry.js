@@ -1,4 +1,5 @@
 import {forpNumbers} from './numbers.js';
+import {exactProfileBranches} from './profiles.js';
 
 // Identidade lógica dos números FORP. Estes aliases não iniciam sessões WAHA.
 export const forpWahaSessionDefinitions = Object.freeze([
@@ -38,11 +39,12 @@ function toRegistryItem(definition,row){
   if(row.display_number!==definition.expectedNumber)issues.push('registered_number_mismatch');
   if(row.profile_id!==definition.profileId)issues.push('profile_mismatch');
   if(row.company_id!=='forp')issues.push('company_mismatch');
-  if(row.is_test===true)issues.push('commercial_number_marked_as_test');
+  if(row.is_test!==false)issues.push('commercial_number_marked_as_test');
   if(typeof row.connection_enabled!=='boolean'||typeof row.automation_enabled!=='boolean')issues.push('invalid_activation_flags');
   if(row.automation_enabled===true&&row.connection_enabled!==true)issues.push('automation_without_connection');
   const branches=Array.isArray(row.branch_ids)?row.branch_ids.filter(x=>safeId(x)):[];
   if(!branches.length)issues.push('branches_not_assigned');
+  else if(!exactProfileBranches(definition.profileId,row.branch_ids))issues.push('branch_assignment_mismatch');
   return {
     numberId:definition.numberId,
     sessionName:definition.sessionName,

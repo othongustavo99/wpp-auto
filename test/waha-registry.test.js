@@ -58,3 +58,11 @@ test('mascaramento rejeita entradas que não são telefones normalizados',()=>{
  assert.equal(maskWahaPhone('5511 91462-2444'),null);
  assert.equal(maskWahaPhone(null),null);
 });
+
+test('cadastro rejeita unidades ausentes, extras, duplicadas ou atribuídas à linha errada',async()=>{
+ for(const ids of [['cambui'],['cambui','monte_verde','joanopolis'],['cambui','monte_verde','camanducaia','braganca'],['cambui','cambui','camanducaia'],['cambui','monte_verde','camanducaia',null]]){
+  const list=rows();list[1].branch_ids=ids;
+  const registry=await listWahaSessionRegistry({query:async()=>({rows:list})});
+  assert.equal(registry[1].configured,false);assert.ok(registry[1].issues.includes('branch_assignment_mismatch'));
+ }
+});

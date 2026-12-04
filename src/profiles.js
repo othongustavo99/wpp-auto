@@ -6,6 +6,10 @@ export const profileAssignments=Object.freeze({
  forp_02:['cambui','monte_verde','camanducaia'],
  forp_03:['joanopolis'],
 });
+export function exactProfileBranches(id,ids){
+ const expected=profileAssignments[id];
+ return Array.isArray(expected)&&Array.isArray(ids)&&ids.length===expected.length&&new Set(ids).size===expected.length&&expected.every(x=>ids.includes(x));
+}
 export const defaults=Object.freeze({days:['Mon','Tue','Wed','Thu','Fri'],start:'08:00',end:'17:00',busy:false,automationEnabled:true,sessionTtlHours:24,maxSelectionAttempts:1,messages:{
  directOpen:'Olá! Você está falando diretamente com a unidade {unidade} da FORP Segurança & Saúde do Trabalho. Seja bem-vindo(a)! Recebemos seu contato e nossa equipe dará continuidade ao atendimento assim que possível.',
  directClosed:'Olá! Você está falando diretamente com a unidade {unidade} da FORP Segurança & Saúde do Trabalho. Seja bem-vindo(a)! No momento, estamos fora do expediente. Nosso horário de atendimento é {horario}. Retornaremos no próximo expediente.',
@@ -64,7 +68,7 @@ const text=body=>({type:'text',text:{body,preview_url:false}});
 const order=['cambui','monte_verde','camanducaia','braganca','joanopolis'];
 export const branchOrder=Object.freeze(order);
 export function makeProfile(id,ids,raw={}){
- if(!profileIds.includes(id)||!Array.isArray(ids)||!ids.length||new Set(ids).size!==ids.length||ids.some(x=>!branches.some(b=>b.id===x)))throw Error('Invalid branch profile');
+ if(!profileIds.includes(id)||!exactProfileBranches(id,ids))throw Error('Invalid branch profile');
  const profileBranches=order.filter(x=>ids.includes(x)).map(x=>branches.find(b=>b.id===x));
  return {id,branches:profileBranches,settings:validateSettings(raw)};
 }
