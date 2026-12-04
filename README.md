@@ -8,8 +8,8 @@ Ajustar o atendimento da FORP para que a conversa permaneça sempre no número d
 
 | Número de entrada | Comportamento | Conversa |
 |---|---|---|
-| `(11) 91462-2444` | Saudação exclusiva da unidade Bragança Paulista | Continua neste número |
-| `(11) 99990-3346` | Saudação exclusiva da unidade Joanópolis | Continua neste número |
+| `(11) 99990-3346` | Saudação exclusiva da unidade Bragança Paulista | Continua neste número |
+| `(11) 91462-2444` | Saudação exclusiva da unidade Joanópolis | Continua neste número |
 | `(35) 98885-0459` | Menu com Cambuí, Monte Verde e Camanducaia | Continua neste número após a seleção |
 
 ### Menu do número regional (final 0459)

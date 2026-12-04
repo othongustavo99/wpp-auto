@@ -9,7 +9,7 @@ test('status do WAHA é atualizado e histórico técnico é gravado sem dados de
   assert.match(captured.sql,/UPDATE connect_waha_sessions/);
   assert.match(captured.sql,/INSERT INTO connect_waha_session_events/);
   assert.deepEqual(captured.args,['forp_01',false,'STOPPED','waha_session_failed','webhook']);
-  assert.equal(JSON.stringify(captured).includes('5511914622444'),false);
+  assert.equal(JSON.stringify(captured).includes('5511999903346'),false);
 });
 
 test('pausar automação sem alterar estado de conexão não cria transição inválida',async()=>{
@@ -26,11 +26,11 @@ test('valida número, status e origem antes de alterar o PostgreSQL',async()=>{
 });
 
 test('histórico retorna no máximo cinco transições por linha e somente campos técnicos',async()=>{
-  const rows=Array.from({length:7},(_,i)=>({number_id:'forp_01',previous_status:i===0?'WORKING':null,status:i===0?'FAILED':'SCAN_QR_CODE',source:'webhook',error_code:'identity_mismatch',occurred_at:'2026-12-03T10:00:00Z',phone:'5511914622444'}));
+  const rows=Array.from({length:7},(_,i)=>({number_id:'forp_01',previous_status:i===0?'WORKING':null,status:i===0?'FAILED':'SCAN_QR_CODE',source:'webhook',error_code:'identity_mismatch',occurred_at:'2026-12-03T10:00:00Z',phone:'5511999903346'}));
   const db={query:async(sql)=>{assert.match(sql,/interval '30 days'/);return {rows};}};
   const history=await readWahaSessionHistory(db);
   assert.equal(history.get('forp_01').length,5);
   assert.deepEqual(history.get('forp_01')[0],{previousStatus:'WORKING',status:'FAILED',source:'webhook',errorCode:'identity_mismatch',occurredAt:'2026-12-03T10:00:00Z'});
   assert.equal(JSON.stringify([...history]).includes('phone'),false);
-  assert.equal(JSON.stringify([...history]).includes('5511914622444'),false);
+  assert.equal(JSON.stringify([...history]).includes('5511999903346'),false);
 });

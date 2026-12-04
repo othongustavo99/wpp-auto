@@ -7,9 +7,9 @@ import { createWahaCommercialAutomation, decryptWahaRecipient, encryptWahaRecipi
 const secret='test-secret-at-least-32-characters-long';
 const now=Date.parse('2026-12-02T12:00:00Z');
 const lines={
- forp_01:{numberId:'forp_01',sessionName:'forp_braganca',expectedNumber:'5511914622444',profileId:'forp_01',connectionEnabled:true,automationEnabled:true,status:'WORKING'},
+ forp_01:{numberId:'forp_01',sessionName:'forp_braganca',expectedNumber:'5511999903346',profileId:'forp_01',connectionEnabled:true,automationEnabled:true,status:'WORKING'},
  forp_02:{numberId:'forp_02',sessionName:'forp_demais',expectedNumber:'5535988850459',profileId:'forp_02',connectionEnabled:true,automationEnabled:true,status:'WORKING'},
- forp_03:{numberId:'forp_03',sessionName:'forp_joanopolis',expectedNumber:'5511999903346',profileId:'forp_03',connectionEnabled:true,automationEnabled:true,status:'WORKING'},
+ forp_03:{numberId:'forp_03',sessionName:'forp_joanopolis',expectedNumber:'5511914622444',profileId:'forp_03',connectionEnabled:true,automationEnabled:true,status:'WORKING'},
 };
 function baseProfile(profileId){
  const branches={forp_01:['braganca'],forp_02:['cambui','monte_verde','camanducaia'],forp_03:['joanopolis']}[profileId];

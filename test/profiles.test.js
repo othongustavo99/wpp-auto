@@ -5,7 +5,7 @@ import {sanitizeIntent} from '../src/persistence.js';
 const profile=(id,settings={})=>makeProfile(id,profileAssignments[id],settings);
 const text=body=>({type:'text',text:{body}});
 const click=id=>({type:'interactive',interactive:{type:'list_reply',list_reply:{id}}});
-test('saudação direta para 2444 e 3346, sem menu nem repetição',()=>{
+test('saudação direta para 3346 e 2444, sem menu nem repetição',()=>{
  for(const [id,name,branch] of [['forp_01','Bragança Paulista','braganca'],['forp_03','Joanópolis','joanopolis']]){
   const p=profile(id);for(const open of [true,false]){
    const plan=decideProfile(text('oi'),null,p,open);

@@ -11,7 +11,7 @@ const event={event:'message',session,me:{id:expected+'@c.us'},payload:{id:'in-12
 const json=x=>new Response(JSON.stringify(x),{headers:{'Content-Type':'application/json'}});
 const sign=raw=>({'x-webhook-hmac':createHmac('sha512',hookSecret).update(raw).digest('hex'),'x-webhook-hmac-algorithm':'sha512'});
 test('WAHA config sem Meta; falha fechada e rejeita numeros FORP no piloto',()=>{
- assert.equal(config.enabled,false);assert.equal(readWahaConfig({...env,WAHA_AUTOMATION_ENABLED:'true'}).enabled,true);assert.throws(()=>readWahaConfig({...env,WAHA_TEST_NUMBER:'5511914622444'}));assert.throws(()=>readWahaConfig({...env,WAHA_AUTOMATION_ENABLED:'true',WAHA_TEST_NUMBER:''}));assert.throws(()=>readWahaConfig({...env,CONNECT_SECRET:''}));assert.throws(()=>readWahaConfig({...env,WAHA_BASE_URL:'http://x/api'}));
+ assert.equal(config.enabled,false);assert.equal(readWahaConfig({...env,WAHA_AUTOMATION_ENABLED:'true'}).enabled,true);assert.throws(()=>readWahaConfig({...env,WAHA_TEST_NUMBER:'5511999903346'}));assert.throws(()=>readWahaConfig({...env,WAHA_AUTOMATION_ENABLED:'true',WAHA_TEST_NUMBER:''}));assert.throws(()=>readWahaConfig({...env,CONNECT_SECRET:''}));assert.throws(()=>readWahaConfig({...env,WAHA_BASE_URL:'http://x/api'}));
 });
 test('HMAC documentado: aceita assinatura valida e rejeita adulteracao e algoritmo diferente',()=>{
  const raw=Buffer.from(JSON.stringify(event));assert.ok(checkSignature(raw,sign(raw),hookSecret));assert.ok(!checkSignature(Buffer.from('{}'),sign(raw),hookSecret));assert.ok(!checkSignature(raw,{...sign(raw),'x-webhook-hmac-algorithm':'sha256'},hookSecret));
@@ -27,7 +27,7 @@ test('menu WAHA numerado com a ordem correta; seleção pelo numero e nome',()=>
 });
 test('WAHA REST autenticada, checagem de identidade antes do envio; sem credenciais no corpo',async()=>{
  const calls=[];let own=expected;const client=createWahaClient({...config,fetchImpl:async(url,opts)=>{calls.push([url,opts]);return json(url.endsWith('/sendText')?{id:'out-123'}:url.includes('/contacts/check-exists?')?{numberExists:true,chatId:to+'@c.us'}:{name:session,status:'WORKING',me:{id:own+'@c.us'}});}});
- assert.equal(await client.send(session,to,{type:'text',text:{body:'Olá'}}),'out-123');assert.equal(calls[0][1].headers['X-Api-Key'],'key');assert.deepEqual(JSON.parse(calls[2][1].body),{session,chatId:to+'@c.us',text:'Olá',linkPreview:false});own='5511914622444';await assert.rejects(()=>client.send(session,to,{type:'text',text:{body:'Olá'}}));assert.equal(calls.filter(c=>c[0].endsWith('/sendText')).length,1);await assert.rejects(()=>client.send(session,'5511999993333',{type:'text',text:{body:'Olá'}}));
+ assert.equal(await client.send(session,to,{type:'text',text:{body:'Olá'}}),'out-123');assert.equal(calls[0][1].headers['X-Api-Key'],'key');assert.deepEqual(JSON.parse(calls[2][1].body),{session,chatId:to+'@c.us',text:'Olá',linkPreview:false});own='5511999903346';await assert.rejects(()=>client.send(session,to,{type:'text',text:{body:'Olá'}}));assert.equal(calls.filter(c=>c[0].endsWith('/sendText')).length,1);await assert.rejects(()=>client.send(session,'5511999993333',{type:'text',text:{body:'Olá'}}));
 });
 test('diagnóstico WAHA não retorna dados de sessão sensíveis nem marca sessão ausente como OK',async()=>{
  const pool={query:async()=>({rows:[]})};const d=createWahaDiagnostics({pool,config,client:{list:async()=>[]}});assert.deepEqual((await d.report()).api,{connection:{state:'ok'},session:{state:'not_found'},identity:{state:'unknown'}});

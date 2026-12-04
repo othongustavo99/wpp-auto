@@ -228,7 +228,7 @@ test('WAHA message.any também aceita entrada direta e mensagens fromMe para tak
  const receiver=createWahaCommercialWebhook({pool:makePoolForReceiver(f),config:{secret},automation,log:()=>{}});
  const incoming=f.eventFor('forp_01',{event:'message.any'});
  assert.equal(await receiver.receive(incoming),true);
- const human=f.eventFor('forp_01',{event:'message.any',payload:{id:'manual-message-any',from:'5511914622444@c.us',to:'5511999990000@c.us',fromMe:true}});
+ const human=f.eventFor('forp_01',{event:'message.any',payload:{id:'manual-message-any',from:'5511999903346@c.us',to:'5511999990000@c.us',fromMe:true}});
  assert.equal(await receiver.receive(human),true);
  assert.deepEqual(calls,[['enqueue','forp_01',incoming.payload.id],['human','forp_01','manual-message-any']]);
 });

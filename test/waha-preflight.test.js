@@ -180,7 +180,7 @@ test('preflight não devolve telefone completo, segredo ou referência da autori
   const approval='FORP-AUTORIZACAO-2026-001';
   const f=fixture({approval});
   const json=JSON.stringify(await f.manager.preflight('forp_01'));
-  assert.ok(!json.includes('5511914622444'));
+  assert.ok(!json.includes('5511999903346'));
   assert.ok(!json.includes(hookSecret));
   assert.ok(!json.includes(approval));
 });

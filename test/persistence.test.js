@@ -18,7 +18,7 @@ test('migration 006 atualiza o fluxo para atendimento na mesma conversa sem reap
  const all=executed.join('\n');
  assert.match(all,/006_in_chat_unit_selection|menuOpen/);
  assert.match(all,/007_conversation_controls|attempts smallint/);
- assert.match(all,/013_closure_calendar/);assert.match(all,/014_closure_times/);assert.match(all,/start_time text NOT NULL DEFAULT '00:00'/);assert.match(all,/end_time text NOT NULL DEFAULT '24:00'/);assert.match(all,/CREATE TABLE IF NOT EXISTS connect_closure_notices/);
+ assert.match(all,/015_correct_forp_numbers/);assert.match(all,/013_closure_calendar/);assert.match(all,/014_closure_times/);assert.match(all,/start_time text NOT NULL DEFAULT '00:00'/);assert.match(all,/end_time text NOT NULL DEFAULT '24:00'/);assert.match(all,/CREATE TABLE IF NOT EXISTS connect_closure_notices/);
  assert.match(all,/008_multi_number_foundation|connect_waha_sessions/);
  assert.match(all,/forp_braganca/);
  assert.match(all,/forp_demais/);
@@ -57,7 +57,16 @@ test('health confirma banco ou retorna 503',async()=>{
 // Opt-in only, disposable test database. Never run against the client's production database.
 test('PostgreSQL real: migration, dedup, persistent unit selection and cleanup',{skip:!process.env.TEST_DATABASE_URL},async()=>{
  const {Pool}=await import('pg');const pool=new Pool({connectionString:process.env.TEST_DATABASE_URL});const sent=[];
- try{await migrate(pool);await registerTest(pool,{phoneId:'123',wabaId:'456'});const now=Date.now();const opts={pool,phoneId:'123',wabaId:'456',testRecipients:[recipient],secret:'integration-test',now:()=>now,send:async(...args)=>{sent.push(args);return 'wamid.integration'},log:()=>{}};
+ try{await migrate(pool);
+ const corrected=await pool.query(`SELECT n.id,n.display_number,w.expected_number,w.session_name,w.profile_id FROM connect_numbers n JOIN connect_waha_sessions w ON w.number_id=n.id WHERE n.id IN ('forp_01','forp_02','forp_03') ORDER BY n.id`);
+ assert.deepEqual(corrected.rows.map(r=>[r.id,r.display_number,r.expected_number,r.session_name,r.profile_id]),[
+ ['forp_01','5511999903346','5511999903346','forp_braganca','forp_01'],
+ ['forp_02','5535988850459','5535988850459','forp_demais','forp_02'],
+ ['forp_03','5511914622444','5511914622444','forp_joanopolis','forp_03']]);
+ await migrate(pool); // Idempotence on subsequent startup.
+ const second=await pool.query(`SELECT n.id,n.display_number,w.expected_number,w.session_name,w.profile_id FROM connect_numbers n JOIN connect_waha_sessions w ON w.number_id=n.id WHERE n.id IN ('forp_01','forp_02','forp_03') ORDER BY n.id`);
+ assert.deepEqual(second.rows,corrected.rows);
+ await registerTest(pool,{phoneId:'123',wabaId:'456'});const now=Date.now();const opts={pool,phoneId:'123',wabaId:'456',testRecipients:[recipient],secret:'integration-test',now:()=>now,send:async(...args)=>{sent.push(args);return 'wamid.integration'},log:()=>{}};
  const a=createPersistentAutomation(opts);const id=`integration-${now}`;const m=message({id,timestamp:String(Math.floor(now/1000))});assert.equal(await a.enqueue('456',{phone_number_id:'123'},m),true);assert.equal(await a.enqueue('456',{phone_number_id:'123'},m),false);await a.tick();assert.equal(sent.length,1);assert.match(sent[0][2].text.body,/1 — Cambuí/);
  const b=createPersistentAutomation(opts);await b.enqueue('456',{phone_number_id:'123'},message({id:id+'2',timestamp:m.timestamp,text:{body:'2'}}));await b.tick();assert.equal(sent.length,2);assert.match(sent[1][2].text.body,/Camanducaia/);assert.match(sent[1][2].text.body,/mesmo WhatsApp/);assert.doesNotMatch(sent[1][2].text.body,/wa\.me/);
  assert.equal((await pool.query("SELECT count(*)::int AS n FROM connect_numbers WHERE enabled=false AND id LIKE 'forp_%'")).rows[0].n,3);

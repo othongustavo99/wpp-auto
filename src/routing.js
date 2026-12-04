@@ -1,10 +1,7 @@
 import {branches} from './automation.js';
 
-export const forpNumbers=Object.freeze({
-  forp_01:'5511914622444',
-  forp_02:'5535988850459',
-  forp_03:'5511999903346',
-});
+import {forpNumbers} from './numbers.js';
+export {forpNumbers};
 const branchIds=new Set(branches.map(b=>b.id));
 const own=(obj,key)=>Object.hasOwn(obj,key);
 

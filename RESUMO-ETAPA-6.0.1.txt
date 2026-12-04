@@ -1,0 +1,1 @@
+Etapa 6.0.1 — Bragança final 3346; demais localidades 0459; Joanópolis 2444. Migração 015 transacional, sem alteração de IDs ou sessões. Testes: 190 encontrados, 189 aprovados, 0 falhas, 1 ignorado (PostgreSQL real). Mantenha motores desligados; confirme o deploy e os três cartões antes de registrar autorização.

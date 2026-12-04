@@ -100,7 +100,7 @@ test('lista as três linhas sem revelar telefone integral e sem criar sessões a
   assert.deepEqual(result.map(line => line.sessionName), ['forp_braganca', 'forp_demais', 'forp_joanopolis']);
   assert.ok(result.every(line => line.status === 'NOT_CONFIGURED' && !line.connectionEnabled && !line.automationEnabled));
   assert.ok(result.every(line => line.displayNumber.startsWith('••••')));
-  assert.ok(!JSON.stringify(result).includes('5511914622444'));
+  assert.ok(!JSON.stringify(result).includes('5511999903346'));
   assert.equal(f.calls.length, 0);
   assert.equal(f.sessions.size, 0);
   assert.deepEqual(result[0].statusHistory, []);
@@ -188,7 +188,7 @@ test('QR é entregue para qualquer linha autorizada, em SCAN_QR_CODE e PNG váli
   const image = await f.manager.qr('forp_01');
   assert.deepEqual(image, {mimetype: 'image/png', data: png});
   f.sessions.get('forp_braganca').status = 'WORKING';
-  f.sessions.get('forp_braganca').me = {id: '5511914622444@c.us'};
+  f.sessions.get('forp_braganca').me = {id: '5511999903346@c.us'};
   await assert.rejects(f.manager.qr('forp_01'), {status: 409});
 });
 
@@ -198,8 +198,8 @@ test('código de vinculação usa endpoint WAHA apenas para sessão própria em 
   await f.manager.connect('forp_01');
   const result = await f.manager.requestPairingCode('forp_01', 'forp_01');
   assert.deepEqual(result, {numberId:'forp_01',sessionName:'forp_braganca',code:'ABCD-EFGH'});
-  assert.deepEqual(f.calls.find(call => call[0] === 'pairing-code'), ['pairing-code','forp_braganca','5511914622444']);
-  assert.equal(JSON.stringify(result).includes('5511914622444'), false);
+  assert.deepEqual(f.calls.find(call => call[0] === 'pairing-code'), ['pairing-code','forp_braganca','5511999903346']);
+  assert.equal(JSON.stringify(result).includes('5511999903346'), false);
   await assert.rejects(f.manager.requestPairingCode('forp_01', 'forp_01'), {status:429});
 });
 
@@ -220,7 +220,7 @@ test('código de vinculação bloqueia outras linhas, confirmação incorreta e 
   await f.manager.connect('forp_01');
   await assert.rejects(f.manager.requestPairingCode('forp_01','forp_02'), {status:400});
   f.sessions.get('forp_braganca').status='WORKING';
-  f.sessions.get('forp_braganca').me={id:'5511914622444@c.us'};
+  f.sessions.get('forp_braganca').me={id:'5511999903346@c.us'};
   await assert.rejects(f.manager.requestPairingCode('forp_01','forp_01'), {status:409});
   assert.equal(f.calls.some(call=>call[0]==='pairing-code'),false);
 });
@@ -231,15 +231,15 @@ test('confirma identidade exata e pausa Bragança sem apagar autenticação', as
   await f.manager.connect('forp_01');
   const session = f.sessions.get('forp_braganca');
   session.status = 'WORKING';
-  session.me = {id: '5511914622444@c.us'};
+  session.me = {id: '5511999903346@c.us'};
   const working = await f.manager.status('forp_01');
   assert.equal(working.status, 'WORKING');
   assert.equal(working.identity, 'ok');
-  assert.equal(working.connectedNumber, '••••2444');
+  assert.equal(working.connectedNumber, '••••3346');
   const stopped = await f.manager.disconnect('forp_01');
   assert.equal(stopped.status, 'STOPPED');
   assert.equal(stopped.connectionEnabled, false);
-  assert.equal(session.me.id, '5511914622444@c.us');
+  assert.equal(session.me.id, '5511999903346@c.us');
   assert.ok(f.calls.some(call => call[0] === 'stop' && call[1] === 'forp_braganca'));
   assert.ok(!f.calls.some(call => call[0] === 'logout'));
 });
@@ -250,7 +250,7 @@ test('reconexão de Bragança preserva credenciais e não faz logout', async () 
   await f.manager.connect('forp_01');
   const session = f.sessions.get('forp_braganca');
   session.status = 'WORKING';
-  session.me = {id: '5511914622444@c.us'};
+  session.me = {id: '5511999903346@c.us'};
   const result = await f.manager.reconnect('forp_01');
   assert.equal(result.status, 'WORKING');
   assert.equal(result.identity, 'ok');
@@ -272,7 +272,7 @@ test('não reinicia sessão que ainda está iniciando ou aguardando QR', async (
 
 test('recusa sessão WAHA existente de terceiro e não a altera', async () => {
   const f = fixture();
-  f.sessions.set('forp_braganca', {name: 'forp_braganca', status: 'WORKING', me: {id: '5511914622444@c.us'}, config: {metadata: {}}});
+  f.sessions.set('forp_braganca', {name: 'forp_braganca', status: 'WORKING', me: {id: '5511999903346@c.us'}, config: {metadata: {}}});
   await assert.rejects(f.manager.connect('forp_01'), {status: 409});
   assert.equal(f.calls.length, 0);
   const result = await f.manager.list();
@@ -393,7 +393,7 @@ test('monitoramento também expira fila quando detecta sessão desconectada sem 
   await f.manager.connect('forp_01');
   const session = f.sessions.get('forp_braganca');
   session.status = 'WORKING';
-  session.me = {id: '5511914622444@c.us'};
+  session.me = {id: '5511999903346@c.us'};
   f.rows[0].connection_enabled = true;
   f.rows[0].automation_enabled = true;
   f.rows[0].status = 'WORKING';
@@ -414,7 +414,7 @@ test('desconexão manual sempre expira fila sob lock e preserva autenticação W
   await f.manager.connect('forp_01');
   const session = f.sessions.get('forp_braganca');
   session.status = 'WORKING';
-  session.me = {id: '5511914622444@c.us'};
+  session.me = {id: '5511999903346@c.us'};
   f.rows[0].connection_enabled = true;
   f.rows[0].automation_enabled = false;
   f.rows[0].status = 'WORKING';
@@ -510,7 +510,7 @@ test('monitor e reconciliação inicial desarmam automação em estado transitó
   assert.equal(line.status,'STARTING');assert.equal(line.automationEnabled,false);assert.equal(line.connectionEnabled,true);
   assert.equal(row.automation_enabled,false);assert.equal(row.connection_enabled,true);
   assert.ok(f.dbCalls.some(call=>call.sql.includes('UPDATE connect_events')&&call.sql.includes("status='expired'")));
-  session.status='WORKING';session.me={id:'5511914622444@c.us'};
+  session.status='WORKING';session.me={id:'5511999903346@c.us'};
   const recovered=(await f.manager.monitor()).find(x=>x.numberId==='forp_01');
   assert.equal(recovered.status,'WORKING');assert.equal(recovered.identity,'ok');assert.equal(recovered.automationEnabled,false);
   assert.equal(row.automation_enabled,false);assert.equal(f.calls.length,0);
