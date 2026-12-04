@@ -1,7 +1,7 @@
 import {createHmac,createHash,timingSafeEqual,randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {profileIds,loadProfile,validateSettings,makeProfile} from './profiles.js';
-import {listClosures,saveClosure,activeClosures,validDay,localDay,decideClosureAware} from './closures.js';
+import {listClosures,saveClosure,activeClosures,validDay,validClock,localDay,localClock,decideClosureAware} from './closures.js';
 const assets=new Map([['/admin',['index.html','text/html; charset=utf-8']],['/admin/',['index.html','text/html; charset=utf-8']],['/admin/style.css',['style.css','text/css; charset=utf-8']],['/admin/app.js',['app.js','text/javascript; charset=utf-8']],['/admin/session-recovery.js',['session-recovery.js','text/javascript; charset=utf-8']],['/admin/profile-controls.js',['profile-controls.js','text/javascript; charset=utf-8']]].map(([path,[file,type]])=>[path,{type,body:readFileSync(new URL('../public/'+file,import.meta.url))}]));
 const same=(a,b)=>timingSafeEqual(createHash('sha256').update(String(a)).digest(),createHash('sha256').update(String(b)).digest());
 const COOKIE='__Host-connect_session', TTL=8*60*60;
@@ -100,7 +100,7 @@ export function createAdmin({pool,diagnostics,commercial,sessionControl,wahaMult
   if(path==='/admin/api/commercial'&&req.method==='GET'){
    const states=commercial?.states??{};const lines=await Promise.all(profileIds.map(async id=>({id,mode:states[id]||'off',diagnostics:commercial?.diagnostics[id]?await commercial.diagnostics[id].report():null})));return send(200,{lines});
   }
-  if(path==='/admin/api/closures'&&req.method==='GET')return send(200,{closures:await listClosures(pool),today:localDay(new Date(now()),tz)});
+  if(path==='/admin/api/closures'&&req.method==='GET')return send(200,{closures:await listClosures(pool),today:localDay(new Date(now()),tz),clock:localClock(new Date(now()),tz)});
   if(path==='/admin/api/closures'&&req.method==='POST'){
    const saved=await saveClosure(pool,await readJson(req));log(JSON.stringify({event:'admin_closure_created',id:saved.id}));return send(201,{closure:saved});
   }
@@ -122,7 +122,8 @@ export function createAdmin({pool,diagnostics,commercial,sessionControl,wahaMult
   if(preview){
    const p=await loadProfile(pool,id);const profile=makeProfile(id,p.branches.map(b=>b.id),settings);const open=body.open===true;
    if(body.date!==undefined&&!validDay(body.date))return send(400,{error:'Data de simulação inválida.'});
-   const rows=body.date?await activeClosures(pool,body.date):[];
+   if(body.clock!==undefined&&(!body.date||!validClock(body.clock)))return send(400,{error:'Horário de simulação inválido.'});
+   const rows=body.date?await activeClosures(pool,body.date,body.clock??'12:00'):[];
    const first=decideClosureAware({type:'text',text:{body:'MENU'}},null,profile,open,rows);
    const branch=profile.branches.find(b=>b.id===body.branch);const second=first?.next==='menu'&&branch?decideClosureAware({type:'interactive',interactive:{type:'list_reply',list_reply:{id:branch.id}}},'menu',profile,open,rows):null;
    return send(200,{first:first?.payload??null,second:second?.payload??null});

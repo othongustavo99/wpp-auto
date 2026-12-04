@@ -1,0 +1,5 @@
+40Hz Connect — Etapa 5.2
+Fechamentos parciais por data e horário; prévia por hora; migração 014 preserva registros anteriores.
+Testes locais: 172 encontrados, 171 aprovados, zero falhas, 1 ignorado (PostgreSQL real).
+Sem dependências ou variáveis novas; sem mudanças na ativação comercial.
+Veja LEIA-ME-ETAPA-5.2.md para comandos e roteiro de validação.
