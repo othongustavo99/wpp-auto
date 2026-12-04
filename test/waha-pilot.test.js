@@ -23,7 +23,7 @@ function fixture({master=true, profileEnabled=true, activeLine=null, connectedLi
     const jid=identity==='correct'?d.expectedNumber+'@c.us':'5511999999999@c.us';
     sessions.set(d.sessionName,{name:d.sessionName,status:'WORKING',me:{id:jid},config:{metadata:{'connect.owner':owner,'connect.number_id':connectedLine}}});
   }
-  const state={rows,sessions,transactions:[],writes:[],approvalNumberId};
+  const state={rows,sessions,transactions:[],writes:[],approvalNumberId,revokeOnLock:false};
   const findRow=id=>rows.find(r=>r.number_id===id);
   const baseQuery=async(sql,params=[])=>{
     if(sql.includes('FROM connect_waha_session_events'))return {rows:[]};
@@ -49,6 +49,7 @@ function fixture({master=true, profileEnabled=true, activeLine=null, connectedLi
   const connection={
     query:async(sql,params=[])=>{
       state.transactions.push(sql.trim().split(/\s+/).slice(0,4).join(' '));
+      if(state.revokeOnLock&&sql.includes('pg_advisory_xact_lock'))state.approvalNumberId=null;
       if(sql==='BEGIN'||sql==='COMMIT'||sql==='ROLLBACK'||sql.includes('pg_advisory_xact_lock')||sql.includes('pg_advisory_lock')||sql.includes('pg_advisory_unlock'))return {rowCount:1,rows:[]};
       if(sql.includes('SELECT number_id FROM connect_waha_sessions')&&sql.includes('automation_enabled IS TRUE')){
         return {rows:rows.filter(r=>r.automation_enabled===true&&r.number_id!==params[0]).map(r=>({number_id:r.number_id}))};
@@ -192,3 +193,5 @@ test('migration 010 instala trava de piloto único e é aplicada pelo migrador',
   assert.match(authorizationMigration,/connect_pilot_authorizations/);
   assert.match(authorizationMigration,/connect_pilot_authorizations_one_active/);
 });
+
+test('ativação revalida autorização sob lock e recusa revogação concorrente',async()=>{const f=fixture();f.state.revokeOnLock=true;await assert.rejects(f.manager.setAutomation("forp_01",true,"forp_01"),{status:423});assert.equal(f.rows[0].automation_enabled,false);assert.ok(f.state.transactions.includes("ROLLBACK"));});

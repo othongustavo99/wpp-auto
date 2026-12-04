@@ -45,6 +45,7 @@ test('enfileira somente se master e linha estão habilitados; persiste HMAC e in
  const auto=createWahaCommercialAutomation({pool,client,secret,globalEnabled:true,now:()=>now,log:()=>{}});
  assert.equal(await auto.enqueue('forp_02',incoming('message-1','5511999990000@c.us','quero Cambuí')),true);
  const insert=calls.find(([sql])=>sql.includes('INSERT INTO connect_events'));
+ assert.match(insert[0],/EXISTS \(SELECT 1 FROM connect_pilot_authorizations a WHERE a.number_id=ws.number_id AND a.revoked_at IS NULL\)/);
  assert.match(insert[1][1],/^[a-f0-9]{64}$/);assert.match(insert[1][2],/^[a-f0-9]{64}$/);
  assert.equal(decryptWahaRecipient(insert[1][3],secret),'5511999990000@c.us');
  assert.deepEqual(JSON.parse(insert[1][4]),{type:'text',text:{body:'Cambuí'}});
@@ -97,6 +98,7 @@ test('worker envia menu pelo número regional e persiste MENU_PENDING antes do e
  const save=f.queries.find(([sql])=>sql.includes('INSERT INTO connect_sessions'));
  assert.equal(save[1][2],'MENU_PENDING');assert.ok(save);
  assert.ok(f.queries.some(([sql])=>sql.includes('INSERT INTO connect_waha_outbound')));
+ assert.match(f.queries.find(([sql])=>sql.includes('WITH candidate AS'))[0],/EXISTS \(SELECT 1 FROM connect_pilot_authorizations a WHERE a.number_id=ws.number_id AND a.revoked_at IS NULL\)/);
 });
 
 test('worker faz confirmação de unidade por frase e persiste HANDOFF; números diretos não exibem menu',async()=>{

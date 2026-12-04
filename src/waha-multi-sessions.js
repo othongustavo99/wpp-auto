@@ -62,7 +62,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     const reference = typeof approvalReference === 'string' ? approvalReference.trim() : '';
     const role = typeof approverRole === 'string' ? approverRole.trim().replace(/\s+/g, ' ') : '';
     const date = typeof documentDate === 'string' ? documentDate.trim() : '';
-    if (confirmation !== numberId || acknowledged !== true) throw fail('Confirme expressamente que recebeu a autorização escrita e que ela cobre esta linha. O registro é individual, mesmo quando o documento cobre outras linhas.', 400);
+    if (confirmation !== numberId || acknowledged !== true) throw fail(numberId === 'all' ? 'Confirme expressamente que recebeu a autorização escrita e que ela cobre os três números.' : 'Confirme expressamente que recebeu a autorização escrita e que ela cobre esta linha.', 400);
     if (!/^[A-Za-z0-9][A-Za-z0-9._/#-]{2,79}$/.test(reference)) throw fail('Informe somente o identificador/protocolo do documento, com 3 a 80 caracteres.', 400);
     if (!/^[\p{L}\p{N}][\p{L}\p{N} .,'()/&_-]{1,79}$/u.test(role)) throw fail('Informe o cargo ou área responsável pela autorização (2 a 80 caracteres).', 400);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) throw fail('Informe a data real do documento no formato AAAA-MM-DD.', 400);
@@ -575,6 +575,8 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       try {
         await connection.query('BEGIN');
         await connection.query('SELECT pg_advisory_xact_lock(40400303)');
+        // Revalidate under the same transaction lock used for revocation.
+        if (!(await hasApprovalFor(numberId, connection))) throw fail('A autorização desta linha não está mais ativa.', 423);
         const active = await connection.query(`
           SELECT number_id FROM connect_waha_sessions
           WHERE automation_enabled IS TRUE AND number_id<>$1
@@ -783,6 +785,27 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     }
   }
 
+  async function recordAllAuthorizations(input = {}) {
+    if (pilotMasterEnabled || config.enabled) throw fail('Desligue os interruptores mestres antes de registrar a autorização.', 423);
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail('Informe os dados da autorização conjunta.', 400);
+    const values = validApprovalInput(input, 'all');
+    const ids = forpWahaSessionDefinitions.map(item => item.numberId);
+    for (const numberId of ids) await assertConfigured(numberId);
+    // One atomic INSERT; the unique active-authorization index prevents a
+    // partially saved batch if any of the three lines already has an approval.
+    try {
+      const result = await pool.query(`
+        INSERT INTO connect_pilot_authorizations(number_id, approval_reference, approver_role, document_date, recorded_by)
+        SELECT line_id,$2,$3,$4::date,'admin' FROM unnest($1::text[]) AS lines(line_id)
+        RETURNING number_id, recorded_at, document_date, approver_role
+      `, [ids, values.reference, values.role, values.date]);
+      return {lines: result.rows.map(row => ({numberId:row.number_id, approvalReferenceRecorded:true, recordedAt:row.recorded_at, documentDate:row.document_date, approverRole:row.approver_role}))};
+    } catch (error) {
+      if (error?.code === '23505') throw fail('Já existe autorização ativa em pelo menos uma linha. Nenhuma autorização do lote foi registrada. Confira os cartões.', 409);
+      throw error;
+    }
+  }
+
   async function revokeAuthorization(numberId, {reason, confirmation} = {}) {
     if (!forpWahaSessionDefinitions.some(item => item.numberId === numberId)) throw fail('Número FORP desconhecido.', 404);
     if (confirmation !== numberId) throw fail('Confirmação da linha inválida.', 400);
@@ -806,7 +829,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       if (updated.rowCount !== 1) throw fail('Não existe autorização ativa para esta linha.', 404);
       await connection.query(`
         UPDATE connect_waha_sessions
-        SET automation_enabled=false, updated_at=now()
+        SET automation_enabled=false, connection_enabled=false, updated_at=now()
         WHERE number_id=$1
       `, [numberId]);
       await connection.query(`
@@ -857,6 +880,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
     handleSessionStatus,
     preflight,
     recordAuthorization,
+    recordAllAuthorizations,
     revokeAuthorization,
     setAutomation
   };

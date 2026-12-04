@@ -1,0 +1,2 @@
+40Hz Connect — Etapa 5.5
+Registro único de autorização para três números (três registros vinculados à mesma referência), proteção de fila e ativação, trava entre motores de teste/comercial. Sem migração, sem novas dependências. Nenhum registro real de autorização, pareamento ou envio comercial. Validar painel com as variáveis desligadas. Testes locais: 188 encontrados, 187 aprovados, 0 falhas, 1 ignorado (PostgreSQL real). Leia LEIA-ME-ETAPA-5.5.md.

@@ -16,6 +16,7 @@ function alternatePhone(payload){
 export const SESSION='connect_test';
 export function readWahaConfig(env){
  const enabled=env.WAHA_AUTOMATION_ENABLED==='true',base=new URL(env.WAHA_BASE_URL||'http://waha.railway.internal:3000');
+ if(enabled&&env.FORP_WAHA_AUTOMATION_ENABLED==='true')throw Error('Automacao de teste e comercial nao podem ser habilitadas simultaneamente');
  if(!['http:','https:'].includes(base.protocol)||base.username||base.password||base.search||base.hash||base.pathname!=='/')throw Error('WAHA_BASE_URL invalida');
  if(!env.WAHA_API_KEY||!env.WAHA_WEBHOOK_SECRET||env.WAHA_WEBHOOK_SECRET.length<32||!env.CONNECT_SECRET||env.CONNECT_SECRET.length<32)throw Error('Credenciais WAHA/CONNECT incompletas');
  const expected=env.WAHA_TEST_NUMBER||'',recipients=(env.WHATSAPP_TEST_RECIPIENTS||'').split(',').map(x=>x.trim()).filter(Boolean);

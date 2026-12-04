@@ -83,3 +83,5 @@ test('NOWEB: rejeita metadados inconsistentes, grupo, proprio numero e mapeament
  for(const key of [{remoteJid:'99999999999@lid',remoteJidAlt:to+'@s.whatsapp.net',fromMe:false},{remoteJid:lid,remoteJidAlt:to+'@s.whatsapp.net',fromMe:true},{remoteJid:lid,remoteJidAlt:expected+'@s.whatsapp.net',fromMe:false},{remoteJid:lid,remoteJidAlt:to+'@s.whatsapp.net',fromMe:false,participant:'12345@c.us'}])assert.equal(await client.matchRecipient(lid,{from:lid,_data:{key}}),null);
  assert.equal(await client.matchRecipient('123456789@g.us'),null);assert.equal(await client.matchRecipient(expected+'@c.us'),null);
 });
+
+test('configuração rejeita motores de teste e comercial simultaneamente habilitados',()=>{assert.throws(()=>readWahaConfig({...env,WAHA_AUTOMATION_ENABLED:"true",FORP_WAHA_AUTOMATION_ENABLED:"true"}),/simultaneamente/);});

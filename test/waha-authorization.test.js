@@ -22,6 +22,11 @@ function fixture({master=false,approvalRows=[]}={}){
       if(sql.includes('SELECT ws.number_id'))return {rows:registry};
       if(sql.includes('INSERT INTO connect_pilot_authorizations')){
         state.inserts.push(params);
+        if(Array.isArray(params[0])){
+          if(state.approvalRows.some(x=>params[0].includes(x.number_id)&&!x.revoked_at))throw Object.assign(Error('duplicate'),{code:'23505'});
+          const rows=params[0].map(number_id=>({number_id,approver_role:params[2],document_date:params[3],recorded_at:'2026-12-03T10:00:00Z'}));
+          state.approvalRows.push(...rows);return {rows,rowCount:rows.length};
+        }
         if(state.approvalRows.some(x=>x.number_id===params[0]&&!x.revoked_at))throw Object.assign(Error('duplicate'),{code:'23505'});
         const row={number_id:params[0],approver_role:params[2],document_date:params[3],recorded_at:'2026-12-03T10:00:00Z'};
         state.approvalRows.push(row);return {rows:[row],rowCount:1};
@@ -130,5 +135,45 @@ test('API administrativa de autorização exige login, CSRF e confirmação da l
     const revoke=await fetch(base+'waha-numbers/forp_01/authorization/revoke',{method:'POST',headers:{cookie,'X-Connect-Admin':'1','Content-Type':'application/json'},body:JSON.stringify({reason:'Cancelada pela FORP',confirmation:'forp_01'})});
     assert.equal(revoke.status,200);
     assert.deepEqual(calls.map(x=>x[0]),['record','revoke']);
+  }finally{await new Promise(resolve=>server.close(resolve));}
+});
+
+const sharedInput={approvalReference:'FORP-2026-ALL',approverRole:'Diretoria FORP',documentDate:'2026-12-01',confirmation:'all',acknowledged:true};
+test('documento único registra as três autorizações com um único INSERT sem conectar ou ativar',async()=>{
+  const f=fixture();
+  const result=await f.manager.recordAllAuthorizations(sharedInput);
+  assert.deepEqual(result.lines.map(x=>x.numberId),['forp_01','forp_02','forp_03']);
+  assert.equal(f.state.inserts.length,1);
+  assert.deepEqual(f.state.inserts[0],[['forp_01','forp_02','forp_03'],sharedInput.approvalReference,sharedInput.approverRole,sharedInput.documentDate]);
+  assert.equal(f.state.approvalRows.length,3);
+  assert.ok((await f.manager.list()).every(line=>line.approvalReferenceRecorded&&!line.automationEnabled&&!line.connectionEnabled));
+  assert.ok(!JSON.stringify(result).includes(sharedInput.approvalReference));
+});
+test('registro conjunto exige confirmação dos três números e motores desligados',async()=>{
+  const f=fixture();
+  await assert.rejects(f.manager.recordAllAuthorizations({...sharedInput,confirmation:'forp_01'}),{status:400});
+  await assert.rejects(f.manager.recordAllAuthorizations({...sharedInput,acknowledged:false}),{status:400});
+  assert.equal(f.state.inserts.length,0);
+  await assert.rejects(fixture({master:true}).manager.recordAllAuthorizations(sharedInput),{status:423});
+});
+test('conflito em uma das linhas rejeita o lote inteiro, sem sobrescrever autorização ativa',async()=>{
+  const original={number_id:'forp_02',approver_role:'Diretoria FORP',document_date:'2026-12-01',recorded_at:'2026-12-02T10:00:00Z'};
+  const f=fixture({approvalRows:[original]});
+  await assert.rejects(f.manager.recordAllAuthorizations(sharedInput),{status:409});
+  assert.deepEqual(f.state.approvalRows,[original]);
+});
+test('API de autorização conjunta exige sessão administrativa e proteção CSRF',async()=>{
+  const password='authorization-test-admin-password';let received;
+  const admin=createAdmin({pool:{},password,appSecret:'authorization-test-app-secret',wahaMultiSessions:{recordAllAuthorizations:async body=>{received=body;return {lines:[]};}}});
+  const server=createApp({waha:{},admin,log:()=>{}});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const base=`http://127.0.0.1:${server.address().port}/admin/api/`,path=base+'waha-numbers/authorization-all',body=JSON.stringify(sharedInput);
+  const headers={'X-Connect-Admin':'1','Content-Type':'application/json'};
+  try{
+    assert.equal((await fetch(path,{method:'POST',headers,body})).status,401);
+    const login=await fetch(base+'login',{method:'POST',headers,body:JSON.stringify({password})});
+    const cookie=login.headers.get('set-cookie').split(';')[0];
+    assert.equal((await fetch(path,{method:'POST',headers:{cookie,'Content-Type':'application/json'},body})).status,403);
+    assert.equal((await fetch(path,{method:'POST',headers:{...headers,cookie},body})).status,201);
+    assert.deepEqual(received,sharedInput);
   }finally{await new Promise(resolve=>server.close(resolve));}
 });

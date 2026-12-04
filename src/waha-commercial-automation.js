@@ -147,6 +147,7 @@ export function createWahaCommercialAutomation({ pool, client, secret, globalEna
       WHERE ws.number_id=$1 AND ws.connection_enabled=true
         AND ws.automation_enabled=true AND ws.status='WORKING'
         AND n.company_id='forp' AND n.is_test=false
+        AND EXISTS (SELECT 1 FROM connect_pilot_authorizations a WHERE a.number_id=ws.number_id AND a.revoked_at IS NULL)
       ON CONFLICT(number_id,message_hash) DO NOTHING
     `, [numberId, messageHash, contactHash, encryptWahaRecipient(chatId, secret), JSON.stringify(intent), new Date(timestamp)]);
     if (inserted.rowCount > 0) emit('waha_commercial_queued', { line: numberId, messageType: intent.type });
@@ -245,6 +246,7 @@ export function createWahaCommercialAutomation({ pool, client, secret, globalEna
           WHERE e.status='pending'
             AND ws.connection_enabled=true AND ws.automation_enabled=true AND ws.status='WORKING'
             AND n.company_id='forp' AND n.is_test=false
+            AND EXISTS (SELECT 1 FROM connect_pilot_authorizations a WHERE a.number_id=ws.number_id AND a.revoked_at IS NULL)
             AND e.occurred_at>now()-interval '24 hours'
           ORDER BY e.created_at,e.message_hash
           LIMIT 1 FOR UPDATE OF e SKIP LOCKED

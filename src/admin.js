@@ -50,6 +50,13 @@ export function createAdmin({pool,diagnostics,commercial,sessionControl,wahaMult
    try{return send(200,await wahaMultiSessions.preflight(preflightMatch[1]));}
    catch(e){if(e.status)return send(e.status,{error:e.message});return send(502,{error:'Não foi possível concluir a pré-verificação. Confira a saúde do WAHA e do PostgreSQL.'});}
   }
+  if(path==='/admin/api/waha-numbers/authorization-all'){
+   if(req.method!=='POST')return send(405,{error:'Método inválido'});
+   if(typeof wahaMultiSessions?.recordAllAuthorizations!=='function')return send(503,{error:'Registro de autorização indisponível'});
+   const body=await readJson(req);
+   try{return send(201,await wahaMultiSessions.recordAllAuthorizations(body));}
+   catch(e){if(e.status)return send(e.status,{error:e.message});return send(502,{error:'Não foi possível registrar a autorização conjunta. Confira os logs privados.'});}
+  }
   const authorizationMatch=/^\/admin\/api\/waha-numbers\/(forp_01|forp_02|forp_03)\/authorization(\/revoke)?$/.exec(path);
   if(authorizationMatch){
    if(!wahaMultiSessions)return send(503,{error:'Registro de autorização indisponível'});
