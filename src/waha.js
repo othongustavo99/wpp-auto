@@ -1,6 +1,7 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
 import {createPersistentAutomation} from './persistence.js';
 import {forpNumbers} from './numbers.js';
+import {forpWahaSessionDefinitions} from './waha-registry.js';
 const digits=v=>typeof v==='string'&&/^\d{8,15}$/.test(v);
 const userId=v=>typeof v==='string'&&/^\d{8,15}@c\.us$/.test(v)?v.split('@')[0]:null;
 const directChat=v=>typeof v==='string'&&/^\d{8,20}@(c\.us|lid)$/.test(v);
@@ -84,14 +85,17 @@ export function createWahaClient({base,key,session=SESSION,expected,recipients=[
  // webhook and is constrained to a direct chat. Identity is checked again
  // immediately before each send; no arbitrary session or phone is accepted.
  async function sendToSession(sessionName,chatId,expectedNumber,payload){
-  if(typeof sessionName!=='string'||!/^[a-z0-9_]{3,64}$/.test(sessionName)||
-     typeof expectedNumber!=='string'||!digits(expectedNumber)||
-     typeof chatId!=='string'||!/^\d{8,20}@(c\.us|lid)$/.test(chatId)||userId(chatId)===expectedNumber){
+  const definition=forpWahaSessionDefinitions.find(item=>item.sessionName===sessionName&&item.expectedNumber===expectedNumber);
+  if(!definition||typeof chatId!=='string'||!/^\d{8,20}@(c\.us|lid)$/.test(chatId)||userId(chatId)===expectedNumber){
    throw Error('WAHA commercial destination invalid');
   }
   const connected=await request('/api/sessions/'+encodeURIComponent(sessionName));
   if(connected?.name!==sessionName||connected?.status!=='WORKING'||userId(connected?.me?.id)!==expectedNumber){
    throw Object.assign(Error('WAHA commercial identity not confirmed'),{safeReason:'identity_not_confirmed'});
+  }
+  const metadata=connected.config?.metadata??connected.metadata;
+  if(metadata?.['connect.owner']!=='40hz-connect-forp'||metadata?.['connect.number_id']!==definition.numberId){
+   throw Object.assign(Error('WAHA commercial ownership not confirmed'),{safeReason:'session_owner_mismatch'});
   }
   const data=await request('/api/sendText',{session:sessionName,chatId,text:formatPayload(payload),linkPreview:false});
   const id=[data?.id,data?.id?._serialized,data?.key?.id,data?._data?.key?.id].find(v=>typeof v==='string'&&v.length>0&&v.length<=1024);

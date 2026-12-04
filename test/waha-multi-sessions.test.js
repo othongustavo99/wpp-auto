@@ -482,3 +482,44 @@ test('monitor para sessão ativa sem autorização e exige pareamento administra
   assert.ok(f.calls.some(call => call[0] === 'stop' && call[1] === definition.sessionName));
   assert.ok(f.dbCalls.some(call => call.sql.includes("UPDATE connect_events") && call.sql.includes("status='expired'")));
 });
+
+
+test('status transitório em linha ativa pausa fila e não reativa automação após WORKING', async()=>{
+ for(const status of ['STARTING','SCAN_QR_CODE','PASSKEY_REQUIRED','PASSKEY_CONFIRMATION_REQUIRED','unrecognized']){
+  const f=fixture();const row=f.rows[0];
+  Object.assign(row,{status:'WORKING',connection_enabled:true,automation_enabled:true});
+  await f.manager.handleSessionStatus('forp_01',status,false);
+  assert.equal(row.status,status==='unrecognized'?'UNKNOWN':status);
+  assert.equal(row.connection_enabled,true);assert.equal(row.automation_enabled,false);
+  assert.equal(row.last_error_code,'session_not_working');
+  assert.ok(f.dbCalls.some(call=>call.sql.includes('pg_advisory_lock(40400302)')));
+  assert.ok(f.dbCalls.some(call=>call.sql.includes('UPDATE connect_events')&&call.sql.includes("status='expired'")));
+  await f.manager.handleSessionStatus('forp_01','WORKING',true);
+  assert.equal(row.status,'WORKING');assert.equal(row.connection_enabled,true);assert.equal(row.automation_enabled,false);
+  assert.equal(f.calls.length,0);
+ }
+});
+
+test('monitor e reconciliação inicial desarmam automação em estado transitório, preservando conexão autorizada', async()=>{
+ for(const method of ['monitor','reconcileAtStartup']){
+  const f=fixture();const row=f.rows[0];
+  Object.assign(row,{status:'WORKING',connection_enabled:true,automation_enabled:true});
+  const session={name:'forp_braganca',status:'STARTING',config:{metadata:{'connect.owner':'40hz-connect-forp','connect.number_id':'forp_01'}}};
+  f.sessions.set(session.name,session);
+  const lines=await f.manager[method]();const line=lines.find(x=>x.numberId==='forp_01');
+  assert.equal(line.status,'STARTING');assert.equal(line.automationEnabled,false);assert.equal(line.connectionEnabled,true);
+  assert.equal(row.automation_enabled,false);assert.equal(row.connection_enabled,true);
+  assert.ok(f.dbCalls.some(call=>call.sql.includes('UPDATE connect_events')&&call.sql.includes("status='expired'")));
+  session.status='WORKING';session.me={id:'5511914622444@c.us'};
+  const recovered=(await f.manager.monitor()).find(x=>x.numberId==='forp_01');
+  assert.equal(recovered.status,'WORKING');assert.equal(recovered.identity,'ok');assert.equal(recovered.automationEnabled,false);
+  assert.equal(row.automation_enabled,false);assert.equal(f.calls.length,0);
+ }
+});
+
+test('pareamento autorizado sem automação ativa mantém conexão armada em SCAN_QR_CODE', async()=>{
+ const f=fixture();const row=f.rows[0];Object.assign(row,{status:'STARTING',connection_enabled:true,automation_enabled:false});
+ await f.manager.handleSessionStatus('forp_01','SCAN_QR_CODE',false);
+ assert.equal(row.status,'SCAN_QR_CODE');assert.equal(row.connection_enabled,true);assert.equal(row.automation_enabled,false);
+ assert.equal(f.dbCalls.some(call=>call.sql.includes('UPDATE connect_events')),false);
+});

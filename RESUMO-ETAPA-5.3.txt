@@ -1,0 +1,3 @@
+40Hz Connect - Etapa 5.3
+Pausa comercial em estados transitórios, descarte seguro da fila e revalidação de propriedade antes de enviar. A recuperação da conexão não reativa a automação. Sem migração, dependência, alteração de variáveis ou pareamento comercial.
+178 testes: 177 aprovados, 0 falhas, 1 ignorado (PostgreSQL real).

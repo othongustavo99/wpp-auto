@@ -308,17 +308,22 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
           const effectiveRow = {...row, connectionEnabled: false, automationEnabled: false, status: result.status, lastErrorCode: errorCode};
           Object.assign(result, publicState(effectiveRow, effectiveSession, definition, activePilotNumberId, approval, isolationConflict?.numberId ?? null));
         } else {
-          const statusNeedsSafePause = result.connectionEnabled !== true
-            && (row.connectionEnabled === true || row.automationEnabled === true);
+          const statusNeedsSafePause = (result.connectionEnabled !== true
+            && (row.connectionEnabled === true || row.automationEnabled === true))
+            || (row.automationEnabled === true && result.status !== 'WORKING');
           if (statusNeedsSafePause) {
             // A connection loss must wait for the outbound worker lock and expire
             // queued/claimed work before a later reconnection can resume service.
             await pauseAutomation(definition.numberId, {
-              connectionEnabled: false,
+              // Transitional states may recover their connection, but never their
+              // automation. Preserve an authorized armed connection for pairing.
+              connectionEnabled: result.connectionEnabled,
               status: result.status,
-              errorCode: result.lastErrorCode,
+              errorCode: result.lastErrorCode || (result.connectionEnabled ? 'session_not_working' : null),
               source: 'monitor'
             });
+            result.automationEnabled = false;
+            result.lastErrorCode = result.lastErrorCode || (result.connectionEnabled ? 'session_not_working' : null);
           } else {
             await persist(definition.numberId, {
               connectionEnabled: result.connectionEnabled,
@@ -358,7 +363,7 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
       const statusHistory = history.get(result.numberId) || [];
       const latest = statusHistory[0] || null;
       result.statusHistory = statusHistory;
-      result.disconnectionAlert = !!latest && latest.previousStatus === 'WORKING' && ['STOPPED', 'FAILED'].includes(latest.status);
+      result.disconnectionAlert = !!latest && latest.previousStatus === 'WORKING' && latest.status !== 'WORKING';
     }
     return results;
   }
@@ -514,6 +519,20 @@ export function createWahaMultiSessionManager({pool, client, config, webhookUrl 
           source: 'webhook'
         });
         return true;
+      }
+      // STARTING, SCAN_QR_CODE, passkey and unknown states are also a loss
+      // of usable transport. Keep an authorized connection armed if present,
+      // but require a deliberate administrative action to resume automation.
+      if (status !== 'WORKING') {
+        const current = await getWahaSessionConfig(pool, numberId);
+        if (current.automationEnabled) {
+          await pauseAutomation(numberId, {
+            status,
+            errorCode: 'session_not_working',
+            source: 'webhook'
+          });
+          return true;
+        }
       }
       await persist(numberId, {status, source: 'webhook'});
       return true;
